@@ -16,6 +16,9 @@ M.get_git_status = function(state)
   local status_lookup, project_root, status_lookup_over_base =
     git.status(state.path, state.git_base_by_worktree, false, {
       untracked_files = "all",
+      -- This panel discards ignored rows. Collapse ignored build trees, but
+      -- keep each untracked file stageable. Other sources retain their defaults.
+      ignored = "matching",
     })
   state.path = project_root or state.path or vim.fn.getcwd()
   local context = file_items.create_context()
