@@ -152,3 +152,29 @@ describe("sources/common/components name show_sort_icon", function()
     end
   )
 end)
+
+describe("partial indent redraw", function()
+  it("uses the row's ancestor after a different subtree was drawn", function()
+    local tree = require("nui.tree")
+    local function node(id, level, last, children)
+      return tree.Node({ id = id, level = level, is_last_child = last }, children)
+    end
+    local child = node("child", 3, true)
+    local first = node("first", 2, false, { child })
+    local last = node("last", 2, true)
+    local state = {
+      tree = tree({
+        bufnr = vim.api.nvim_get_current_buf(),
+        nodes = { node("root", 1, true, { first, last }) },
+        get_node_id = function(n)
+          return n.id
+        end,
+      }),
+    }
+    local config = { with_markers = true, with_expanders = false }
+    components.indent(config, first, state)
+    local expected = components.indent(config, child, state)
+    components.indent(config, last, state)
+    assert.are.same(expected, components.indent(config, child, state))
+  end)
+end)
