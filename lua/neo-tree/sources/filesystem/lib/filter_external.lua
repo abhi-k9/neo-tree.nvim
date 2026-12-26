@@ -1,7 +1,5 @@
 local log = require("neo-tree.log")
-local Job = require("plenary.job")
 local utils = require("neo-tree.utils")
-local Queue = require("neo-tree.collections").Queue
 
 local M = {}
 local fd_supports_max_results = nil
@@ -42,25 +40,95 @@ local get_find_command = function(state)
   return state.find_command
 end
 
-local running_jobs = Queue:new()
-local kill_job = function(job)
-  local pid = job.pid
-  job:shutdown()
-  if pid ~= nil and pid > 0 then
-    if utils.is_windows then
-      vim.fn.system("taskkill /F /T /PID " .. pid)
-    else
-      vim.fn.system("kill -9 " .. pid)
-    end
-  end
-  return true
-end
+-- Searches in different trees can run concurrently. Direct callers without
+-- a tree still share a single slot.
+---@class neotree.SearchRequest
+---@field job? integer
+---@field timer? uv.uv_timer_t
+---@field current fun(): boolean
+---@field limited? boolean
+---@field fuzzy? boolean
 
-M.cancel = function()
-  if running_jobs:is_empty() then
+local default_owner = {}
+
+---@param state? neotree.sources.filesystem.State
+M.cancel = function(state)
+  local owner = state or default_owner
+  local request = owner._search
+  if not request then
     return
   end
-  running_jobs:for_each(kill_job)
+  -- Invalidate first. Neovim may still deliver buffered output and on_exit.
+  owner._search = nil
+  if request.timer and not request.timer:is_closing() then
+    request.timer:close()
+  end
+  if request.job and not request.limited then
+    vim.fn.jobstop(request.job)
+  end
+end
+
+-- A query can be replaced while waiting for input, reading results or
+-- waiting for a scheduled render. Equal search strings need not be the same
+-- request (for example, typing, deleting and retyping the last character).
+---@param state? neotree.sources.filesystem.State
+M.begin = function(state)
+  M.cancel(state)
+  local owner = state or default_owner
+  local buf, win, path, term = owner.bufnr, owner.winid, owner.path, owner.search_pattern
+  ---@type neotree.SearchRequest
+  local request
+  request = {
+    current = function()
+      return owner._search == request
+        and not owner.disposed
+        and owner.path == path
+        and owner.search_pattern == term
+        and owner.bufnr == buf
+        and owner.winid == win
+    end,
+  }
+  owner._search = request
+  if buf and owner._search_buffer ~= buf then
+    owner._search_buffer = buf
+    vim.api.nvim_create_autocmd("BufWinLeave", {
+      buffer = buf,
+      once = true,
+      callback = function()
+        if owner._search_buffer == buf then
+          owner._search_buffer = nil
+          M.cancel(state)
+        end
+      end,
+    })
+  end
+  return request
+end
+
+-- Reaching a result limit completes this search successfully. An insert
+-- callback may have already started another search on the same tree.
+local function finish(request)
+  if request.current() and request.job and not request.limited then
+    request.limited = true
+    vim.fn.jobstop(request.job)
+  end
+end
+
+-- Channel callbacks may split a filename between chunks. Each stream has
+-- its own partial line, including a possible unterminated final line at EOF.
+local function read_lines(consume)
+  local partial = ""
+  return function(_, data)
+    local eof = #data == 1 and data[1] == ""
+    data[1] = partial .. data[1]
+    partial = eof and "" or data[#data]
+    for i = 1, eof and 1 or #data - 1 do
+      local line = data[i]:gsub("\r$", "")
+      if line ~= "" and consume(line) == false then
+        break
+      end
+    end
+  end
 end
 
 ---@class neotree.FileKind
@@ -119,10 +187,11 @@ end
 ---@param full_path boolean If true, search agaist the absolute path
 ---@param kind neotree.FileKind | nil Return only true filetypes. If nil, all are returned.
 ---@param ignore neotree.SearchIgnore If true, ignored from result. Default: false
----@param limit? integer | nil Maximim number of results. nil will return everything.
+---@param limit? integer Maximum number of results. nil will return everything.
 ---@param find_args? string[] | table<string, string[]> Any additional options passed to command if any.
----@param on_insert? fun(err: string, line: string): any Executed for each line of stdout and stderr.
----@param on_exit? fun(return_val: number): any Executed at the end.
+---@param on_insert? fun(err: string?, line: string): any Executed for each line of stdout and stderr.
+---@param on_exit? fun(return_val: number): any Runs only for the current search.
+---@param request? neotree.SearchRequest
 M.filter_files_external = function(
   cmd,
   path,
@@ -134,8 +203,10 @@ M.filter_files_external = function(
   limit,
   find_args,
   on_insert,
-  on_exit
+  on_exit,
+  request
 )
+  request = request or M.begin()
   if glob and regex then
     log.at.warn.format(
       "both glob and regex are set. glob will take precedence. glob: %s, regex: %s",
@@ -194,6 +265,10 @@ M.filter_files_external = function(
       append("--no-ignore")
     end
     append("--color", "never")
+    if request.fuzzy then
+      -- Match fzy's case folding. Explicit find_args still take precedence.
+      append("--ignore-case")
+    end
     -- Rejected dotfiles must not consume the result limit.
     if fd_supports_max_results and not ignore.keep_dotfile then
       if 0 < limit and limit < math.huge then
@@ -221,7 +296,8 @@ M.filter_files_external = function(
     append("--", glob or regex or "")
     append(path)
   elseif cmd == "find" then
-    append(path)
+    -- The dotfile filter must not prune the search root itself.
+    append(path, "-mindepth", "1")
     local file_kinds = {}
     for k, v in pairs(kind) do
       if v and file_kind_map[k] ~= nil then
@@ -243,7 +319,10 @@ M.filter_files_external = function(
     if kind.executable then
       append("-executable")
     end
-    if glob ~= nil and not full_path then
+    if request.fuzzy then
+      -- Works on BSD find too, which has no GNU -regextype option.
+      append("-ipath", glob)
+    elseif glob ~= nil and not full_path then
       append("-iname", glob)
     elseif glob ~= nil and full_path then
       local words = utils.split(glob, " ")
@@ -266,56 +345,99 @@ M.filter_files_external = function(
     return { "No search command found!" }
   end
 
+  -- A Neovim job ID refers to this invocation, even after its OS PID is
+  -- reused. Never signal a cached PID or cancel whichever search runs next.
+  if not request.current() then
+    return
+  end
   local item_count = 0
-  ---@diagnostic disable-next-line: missing-fields
-  local job = Job:new({
-    command = cmd,
+  local function consume(line, err)
+    if not request.current() or request.limited then
+      return false
+    end
+    if not on_insert or item_count >= limit then
+      return
+    end
+    if not err and ignore.keep_dotfile then
+      local _, name = utils.split_path(line)
+      if name and name:sub(1, 1) == "." and not ignore.keep_dotfile(line, name) then
+        return
+      end
+    end
+    on_insert(err, line)
+    if not err then
+      item_count = item_count + 1
+      if item_count == limit then
+        finish(request)
+      end
+    end
+  end
+
+  local ok, id = pcall(vim.fn.jobstart, vim.list_extend({ cmd }, args), {
     cwd = path,
-    args = args,
-    enable_recording = false,
-    on_stdout = function(err, line, search)
-      if item_count < limit and on_insert then
-        if not err and ignore.keep_dotfile then
-          local _, name = utils.split_path(line)
-          if name and name:sub(1, 1) == "." and not ignore.keep_dotfile(line, name) then
-            return
-          end
-        end
-        on_insert(err, line)
-        item_count = item_count + 1
-        if item_count == limit and ignore.keep_dotfile and search then
-          vim.schedule(function()
-            search:shutdown(0)
-          end)
-        end
-      end
-    end,
-    on_stderr = function(err, line)
-      if item_count < limit and on_insert then
-        on_insert(err or line, line)
-        -- item_count = item_count + 1
-      end
-    end,
-    on_exit = function(_, return_val)
-      if on_exit then
-        on_exit(return_val)
+    on_stdout = read_lines(consume),
+    on_stderr = read_lines(function(line)
+      return consume(line, line)
+    end),
+    on_exit = function(_, code)
+      request.job = nil
+      if request.current() and on_exit then
+        on_exit(request.limited and 0 or code)
       end
     end,
   })
+  if ok and id > 0 then
+    request.job = id
+  else
+    -- A missing executable can raise E475 instead of returning -1.
+    local err = "Could not start filesystem search: " .. cmd .. " (" .. tostring(id) .. ")"
+    consume(err, err)
+    if request.current() and on_exit then
+      on_exit(-1)
+    end
+  end
+end
 
-  -- This ensures that only one job is running at a time
-  running_jobs:for_each(kill_job)
-  running_jobs:add(job)
-  job:start()
+-- Each word is an independent subsequence. Filtering on one long word
+-- keeps repeats without imposing an order between words. fzy checks all
+-- terms, including punctuation omitted from find's locale-dependent glob.
+local function fuzzy_pattern(cmd, word)
+  if cmd == "where" then
+    -- where /r matches basenames with DOS wildcards, never full paths.
+    return "*", nil
+  end
+  local chars = {}
+  for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    if cmd == "find" then
+      if char:match("^[%w_%-%.]$") then
+        chars[#chars + 1] = char
+      end
+    else
+      chars[#chars + 1] = char:gsub("([\\.^$|?*+(){}%[%]])", "\\%1")
+    end
+  end
+  if cmd == "find" then
+    return "*" .. table.concat(chars, "*") .. "*", nil
+  end
+  return nil, table.concat(chars, ".*")
 end
 
 local function fzy_sort_get_total_score(terms, path)
   local fzy = require("neo-tree.sources.common.filters.filter_fzy")
+  if #terms == 0 then
+    return nil
+  end
+  if path:find("[\128-\255]") then
+    path = vim.fn.tolower(path)
+  end
   local total_score = 0
-  for _, term in ipairs(terms) do -- spaces in `opts.term` are treated as `and`
+  for _, term in ipairs(terms) do
+    if not fzy.has_match(term, path) then
+      return nil
+    end
     local score = fzy.score(term, path)
-    if score == fzy.get_score_min() then -- if any not found, end searching
-      return 0
+    if score == fzy.get_score_min() then
+      return nil
     end
     total_score = total_score + score
   end
@@ -325,7 +447,7 @@ end
 local function modify_parent_scores(result_scores, path, score)
   local parent, _ = utils.split_path(path)
   while parent ~= nil do -- back propagate the score to its ancesters
-    if score > (result_scores[parent] or 0) then
+    if score > (result_scores[parent] or -math.huge) then
       result_scores[parent] = score
       parent, _ = utils.split_path(parent)
     else
@@ -336,71 +458,54 @@ end
 
 ---@param state neotree.State
 M.fzy_sort_files = function(opts, state)
+  local request = opts.request or M.begin()
   state = state or {}
   local filters = opts.filtered_items
   local limit = opts.limit or 100
   local full_path_words = opts.find_by_full_path_words
   local fuzzy_finder_mode = opts.fuzzy_finder_mode
+  local cmd = get_find_command(state)
   local pwd = opts.path
-  if pwd:sub(-1) ~= "/" then
-    pwd = pwd .. "/"
+  if pwd:sub(-1) ~= utils.path_separator then
+    pwd = pwd .. utils.path_separator
   end
-  local pwd_length = #pwd
-  local terms = {}
-  for term in string.gmatch(opts.term, "[^%s]+") do -- space split opts.term
-    terms[#terms + 1] = term
-  end
-
-  -- The base search is anything that contains the characters in the term
-  -- The fzy score is then used to sort the results
-  local chars = {}
-  local regex = ".*"
-  local chars_to_escape =
-    { "%", "+", "-", "?", "[", "^", "$", "(", ")", "{", "}", "=", "!", "<", ">", "|", ":", "#" }
-  for _, term in ipairs(terms) do
-    for c in term:gmatch(".") do
-      if not chars[c] then
-        chars[c] = true
-        if chars_to_escape[c] then
-          c = [[\]] .. c
-        end
-        regex = regex .. c .. ".*"
-      end
+  local terms, longest = {}, ""
+  for term in opts.term:gmatch("%S+") do
+    terms[#terms + 1] = vim.fn.tolower(term)
+    if #term > #longest then
+      longest = term
     end
   end
+  request.fuzzy = true
+  local glob, regex = fuzzy_pattern(cmd, longest)
 
   local result_counter = 0
-
-  local index = 1
-  state.fzy_sort_result_scores = {}
+  local scores = {}
+  state.fzy_sort_result_scores = scores
   local function on_insert(err, path)
     if not err then
       local relative_path = path
-      if not full_path_words and #path > pwd_length and path:sub(1, pwd_length) == pwd then
-        relative_path = "./" .. path:sub(pwd_length + 1)
+      if not full_path_words and path:sub(1, #pwd) == pwd then
+        relative_path = path:sub(#pwd + 1)
       end
-      index = index + 1
-      if state.fzy_sort_result_scores == nil then
-        state.fzy_sort_result_scores = {}
-      end
-      state.fzy_sort_result_scores[path] = 0
       local score = fzy_sort_get_total_score(terms, relative_path)
-      if score > 0 then
-        state.fzy_sort_result_scores[path] = score
+      -- A valid match can have a zero or negative gap score.
+      if score then
+        scores[path] = score
         result_counter = result_counter + 1
-        modify_parent_scores(state.fzy_sort_result_scores, path, score)
+        modify_parent_scores(scores, path, score)
         opts.on_insert(nil, path)
         if result_counter >= limit then
-          vim.schedule(M.cancel)
+          finish(request)
         end
       end
     end
   end
 
   M.filter_files_external(
-    get_find_command(state),
+    cmd,
     pwd,
-    nil,
+    glob,
     regex,
     true,
     { directory = fuzzy_finder_mode == "directory", file = fuzzy_finder_mode ~= "directory" },
@@ -408,11 +513,13 @@ M.fzy_sort_files = function(opts, state)
     nil,
     opts.find_args,
     on_insert,
-    opts.on_exit
+    opts.on_exit,
+    request
   )
 end
 
 M.find_files = function(opts)
+  local request = opts.request or M.begin()
   local filters = opts.filtered_items
   local full_path_words = opts.find_by_full_path_words
   local regex, glob = nil, nil
@@ -447,7 +554,8 @@ M.find_files = function(opts)
     opts.limit or 200,
     opts.find_args,
     opts.on_insert,
-    opts.on_exit
+    opts.on_exit,
+    request
   )
 end
 

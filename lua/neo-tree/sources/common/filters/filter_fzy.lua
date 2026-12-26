@@ -48,12 +48,13 @@ function M.has_match(needle, haystack, case_sensitive)
 
   ---@type integer?
   local j = 1
-  for i = 1, string.len(needle) do
-    j = string.find(haystack, needle:sub(i, i), j, true)
+  -- A byte subsequence can stitch together parts of unrelated characters.
+  for char in needle:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    j = string.find(haystack, char, j, true)
     if not j then
       return false
     else
-      j = j + 1
+      j = j + #char
     end
   end
 

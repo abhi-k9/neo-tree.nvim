@@ -91,6 +91,7 @@ local function create_state(tabid, sd, winid)
   ---@field orig_tree NuiTree?
   ---@field _ready boolean?
   ---@field _no_focus boolean?
+  ---@field _closing boolean?
   ---@field loading boolean?
   ---window
   ---@field window neotree.State.Window?
@@ -105,7 +106,6 @@ local function create_state(tabid, sd, winid)
   ---@field sort_field_provider fun(node: NuiTree.Node):any
   ---@field explicitly_opened_nodes table<string, boolean?>?
   ---@field filtered_items neotree.Config.Filesystem.FilteredItems?
-  ---@field skip_marker_at_level table<integer, boolean?>?
   ---@field group_empty_dirs boolean?
   ---optional mapping args
   ---@field fallback string?
@@ -281,7 +281,12 @@ M.get_path_to_reveal = function(include_terminals)
     return nil
   end
 
-  if not include_terminals and abspath:match("term://") then
+  if vim.bo.buftype == "terminal" or abspath:match("^term://") then
+    return include_terminals and abspath or nil
+  end
+
+  -- Virtual buffers such as diffview:// can have an empty buftype.
+  if vim.bo.buftype ~= "" or abspath:match("^%a[%w+.-]*://") then
     return nil
   end
 

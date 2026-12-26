@@ -50,6 +50,29 @@ describe("git status with a baseline", function()
     u.clear_environment()
   end)
 
+  it("collapses ignored directories only when requested and keeps untracked files", function()
+    local build = utils.path_join(repo, "build")
+    local object = utils.path_join(build, "main.o")
+    local source = utils.path_join(repo, "src", "main.cpp")
+    u.fs.write_file(utils.path_join(repo, ".gitignore"), { "build/" })
+    u.fs.write_file(object)
+    u.fs.write_file(source)
+    local bases = { [repo] = base }
+    local compact, _, diff = git.status(repo, bases, false, {
+      untracked_files = "all",
+      ignored = "matching",
+    })
+    assert.are.equal("!", compact[build])
+    assert.is_nil(compact[object])
+    assert.are.equal("!", git.find_existing_status_code(object))
+    assert.are.equal("?", compact[source])
+    assert.are.equal("M.", diff[tracked_file])
+
+    local detailed = git.status(repo, bases, false, { untracked_files = "all" })
+    assert.are.equal("!", detailed[object])
+    assert.are.equal("?", detailed[source])
+  end)
+
   it("returns committed changes on repeated requests with unchanged git status", function()
     local bases = { [repo] = base }
     local expected_diff = { [tracked_file] = "M." }

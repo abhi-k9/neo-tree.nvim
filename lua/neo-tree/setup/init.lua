@@ -361,7 +361,9 @@ M.merge_config = function(user_config)
 
   log.debug("setup")
 
+  local preview = require("neo-tree.sources.common.preview")
   if events_setup then
+    preview.hide()
     events.clear_all_events()
   end
   define_events()
@@ -382,6 +384,7 @@ M.merge_config = function(user_config)
     end
   end
 
+  preview.setup()
   highlights.setup()
 
   -- used to either limit the sources that or loaded, or add extra external sources
