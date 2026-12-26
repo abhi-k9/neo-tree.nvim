@@ -5,6 +5,8 @@ local manager = require("neo-tree.sources.manager")
 local log = require("neo-tree.log")
 local renderer = require("neo-tree.ui.renderer")
 local NuiPopup = require("nui.popup")
+local content = require("neo-tree.sources.common.preview_content")
+local api = vim.api
 
 ---@class neotree.Preview.Config
 ---@field use_float boolean?
@@ -25,6 +27,14 @@ local NuiPopup = require("nui.popup")
 ---@field end_pos integer[]? An array-like table specifying the (0-indexed) ending position of the preview text.
 ---@field truth table A table containing information to be restored when the preview ends.
 ---@field events neotree.Preview.Event[] A list of events the preview is subscribed to.
+---@field owner integer
+---@field owner_buf integer
+---@field scratch? integer
+---@field popup? NuiPopup
+---@field group? integer
+---@field request? table
+---@field placement? snacks.image.Placement
+---@field displayed? integer
 local Preview = {}
 
 ---@type neotree.Preview?
@@ -108,6 +118,8 @@ local function create_floating_preview_window(state)
   })
   options.zindex = 40
   options.buf_options.filetype = "neo-tree-preview"
+  options.buf_options.bufhidden = "hide"
+  options.buf_options.undolevels = -1
 
   local win = NuiPopup(options)
   win:mount()
@@ -122,6 +134,8 @@ end
 function Preview:new(state)
   local preview = {}
   preview.active = false
+  preview.owner = state.winid
+  preview.owner_buf = state.bufnr or api.nvim_win_get_buf(state.winid)
   preview.config = vim.deepcopy(state.config)
   setmetatable(preview, { __index = self })
   preview:findWindow(state)
@@ -132,66 +146,83 @@ end
 ---@param bufnr integer? The number of the buffer to be previewed.
 ---@param start_pos integer[]? The (0-indexed) starting position of the previewed text. May be absent.
 ---@param end_pos integer[]? The (0-indexed) ending position of the previewed text. May be absent
-function Preview:preview(bufnr, start_pos, end_pos)
+---@param path? string
+function Preview:preview(bufnr, start_pos, end_pos, path)
   if self.is_neo_tree_window then
     log.warn("Could not find appropriate window for preview")
     return
   end
-
-  bufnr = bufnr or self.bufnr
-  if not self.active then
-    self:activate()
-  end
-
+  self:activate()
   if not self.active then
     return
   end
 
-  self:setBuffer(bufnr)
-
-  self.start_pos = start_pos
-  self.end_pos = end_pos
-
+  local pos = start_pos or end_pos
+  local first = self:setBuffer(bufnr, path, pos and pos[1])
+  if not first then
+    return
+  end
+  local function relative(position)
+    if position then
+      return { position[1] - first, position[2] or 0 }
+    end
+  end
+  self.start_pos = relative(start_pos)
+  self.end_pos = relative(end_pos)
   self:reveal()
   self:highlight_preview_range()
 end
 
----Reverts the preview and inactivates it, restoring the preview window to its previous state.
+function Preview:clearPlacement()
+  if self.placement then
+    self.placement:close()
+    self.placement = nil
+  end
+end
+
+-- The user may have replaced a preview with a different buffer or closed
+-- the window altogether. Only restore a window we still control.
+function Preview:ownsWindow()
+  return renderer.is_window_valid(self.winid) and api.nvim_win_get_buf(self.winid) == self.displayed
+end
+
 function Preview:revert()
   self.active = false
+  self.request = nil
   self:unsubscribe()
-
-  if not renderer.is_window_valid(self.winid) then
-    self.winid = nil
-    return
+  self:clearPlacement()
+  self:clearHighlight()
+  if self.group then
+    api.nvim_del_augroup_by_id(self.group)
+    self.group = nil
   end
-
-  if self.config.use_float then
-    vim.api.nvim_win_close(self.winid, true)
-    self.winid = nil
-    return
-  else
-    local foldenable = utils.get_value(self.truth, "options.foldenable", nil, false)
-    if foldenable ~= nil then
-      vim.wo[self.winid].foldenable = self.truth.options.foldenable
+  if self.popup then
+    if not self:ownsWindow() then
+      self.popup.winid = nil
     end
-    vim.api.nvim_win_set_var(self.winid, "neo_tree_preview", 0)
+    self.popup:unmount()
+    self.popup = nil
+  elseif self.truth then
+    local original = self.truth.bufnr
+    local valid = api.nvim_buf_is_valid(original)
+    if renderer.is_window_valid(self.winid) then
+      vim.w[self.winid].neo_tree_preview = 0
+      if self:ownsWindow() and valid then
+        api.nvim_win_set_buf(self.winid, original)
+        vim.wo[self.winid].foldenable = self.truth.options.foldenable
+        api.nvim_win_call(self.winid, function()
+          vim.fn.winrestview(self.truth.view)
+        end)
+      end
+    end
+    if valid then
+      vim.bo[original].bufhidden = self.truth.options.bufhidden
+    end
+    if self.scratch and api.nvim_buf_is_valid(self.scratch) then
+      api.nvim_buf_delete(self.scratch, { force = true })
+    end
   end
-
-  local bufnr = self.truth.bufnr
-  if type(bufnr) ~= "number" then
-    return
-  end
-  if not vim.api.nvim_buf_is_valid(bufnr) then
-    return
-  end
-  self:setBuffer(bufnr)
-  if vim.api.nvim_win_is_valid(self.winid) then
-    vim.api.nvim_win_call(self.winid, function()
-      vim.fn.winrestview(self.truth.view)
-    end)
-  end
-  vim.bo[self.bufnr].bufhidden = self.truth.options.bufhidden
+  self.winid = nil
 end
 
 ---Subscribe to event and add it to the preview event list.
@@ -225,53 +256,54 @@ end
 ---Finds the appropriate window and updates the preview accordingly.
 ---@param state neotree.State The state of the source.
 function Preview:findWindow(state)
-  local winid, is_neo_tree_window
-  if self.config.use_float then
-    if
-      type(self.winid) == "number"
-      and vim.api.nvim_win_is_valid(self.winid)
-      and utils.is_floating(self.winid)
-    then
-      return
-    end
-    local win = create_floating_preview_window(state)
-    if not win then
-      self.active = false
-      return
-    end
-    winid = win.winid
-    is_neo_tree_window = false
-  else
-    winid, is_neo_tree_window = utils.get_appropriate_window(state)
-    self.bufnr = vim.api.nvim_win_get_buf(winid)
-  end
-
-  if winid == self.winid then
+  if renderer.is_window_valid(self.winid) then
     return
   end
-  self.winid, self.is_neo_tree_window = winid, is_neo_tree_window
-
-  if self.active then
-    self:revert()
-    self:preview()
+  if self.config.use_float then
+    self.popup = create_floating_preview_window(state)
+    if self.popup then
+      self.winid = self.popup.winid
+      self.scratch = self.popup.bufnr
+    end
+  else
+    self.winid, self.is_neo_tree_window = utils.get_appropriate_window(state, true)
   end
 end
 
----Activates the preview, but does not populate the preview window,
+-- WinClosed also runs for raw :close and tab teardown, when closing a
+-- second window immediately may be forbidden. A later preview owns its own
+-- callbacks, even if the tree and the selected file are unchanged.
+function Preview:watch()
+  local function dismiss()
+    if instance == self then
+      Preview.hide()
+    end
+  end
+  self.group = api.nvim_create_augroup("NeoTreePreview" .. self.winid, { clear = true })
+  api.nvim_create_autocmd("WinClosed", {
+    group = self.group,
+    pattern = { tostring(self.owner), tostring(self.winid) },
+    callback = vim.schedule_wrap(dismiss),
+  })
+  api.nvim_create_autocmd("BufWinLeave", {
+    group = self.group,
+    buffer = self.owner_buf,
+    callback = vim.schedule_wrap(dismiss),
+  })
+end
+
 function Preview:activate()
-  if self.active then
+  if self.active or not renderer.is_window_valid(self.winid) then
     return
   end
-  if not renderer.is_window_valid(self.winid) then
-    return
-  end
+  self.bufnr = api.nvim_win_get_buf(self.winid)
+  self.displayed = self.bufnr
   if self.config.use_float then
-    self.bufnr = vim.api.nvim_create_buf(false, true)
-    self.truth = {}
+    vim.keymap.set("n", "<Esc>", Preview.hide, { buffer = self.bufnr })
   else
     self.truth = {
       bufnr = self.bufnr,
-      view = vim.api.nvim_win_call(self.winid, vim.fn.winsaveview),
+      view = api.nvim_win_call(self.winid, vim.fn.winsaveview),
       options = {
         bufhidden = vim.bo[self.bufnr].bufhidden,
         foldenable = vim.wo[self.winid].foldenable,
@@ -281,7 +313,8 @@ function Preview:activate()
     vim.wo[self.winid].foldenable = false
   end
   self.active = true
-  vim.api.nvim_win_set_var(self.winid, "neo_tree_preview", 1)
+  vim.w[self.winid].neo_tree_preview = 1
+  self:watch()
 end
 
 local image_nvim_url = "https://github.com/3rd/image.nvim"
@@ -319,111 +352,181 @@ local function try_load_image_nvim_buf(winid, bufnr)
   return true
 end
 
----@param bufnr number The buffer number of the buffer to set.
----@return number bytecount The number of bytes in the buffer
-local get_bufsize = function(bufnr)
-  return vim.api.nvim_buf_call(bufnr, function()
-    return vim.fn.line2byte(vim.fn.line("$") + 1)
-  end)
+-- Setup clears the event queues on reconfiguration. Reinstall the image
+-- integrations and close handler together, after user handlers.
+function Preview.setup()
+  -- Removing a listener during its own callback skips later close handlers.
+  -- Keep this one separate from the instance's cursor subscription.
+  events.subscribe({
+    event = events.NEO_TREE_WINDOW_BEFORE_CLOSE,
+    handler = function(args)
+      if instance and args.winid == instance.owner then
+        Preview.hide()
+      end
+    end,
+  })
+
+  events.subscribe({
+    event = events.NEO_TREE_PREVIEW_BEFORE_RENDER,
+    ---@param args neotree.event.args.PREVIEW_BEFORE_RENDER
+    handler = function(args)
+      local preview = args.preview
+
+      if not preview.config.use_snacks_image then
+        return
+      end
+      -- check if snacks.image is available
+      local snacks_image_ok, image = pcall(require, "snacks.image")
+      if not snacks_image_ok then
+        local snacks_nvim_url = "https://github.com/folke/snacks.nvim"
+        log.debug(
+          "use_snacks_image was set but snacks.nvim was not found. Install from:",
+          snacks_nvim_url
+        )
+        return
+      end
+      local bufname = args.path
+      -- try attaching it
+      if image.supports(bufname) and preview.bufnr == preview.scratch then
+        preview.placement = image.placement.new(preview.bufnr, bufname)
+        vim.bo[preview.bufnr].modifiable = true
+        return { handled = true } -- let snacks.image handle the rest
+      end
+    end,
+  })
+  events.subscribe({
+    event = events.NEO_TREE_PREVIEW_BEFORE_RENDER,
+    ---@param args neotree.event.args.PREVIEW_BEFORE_RENDER
+    handler = function(args)
+      local preview = args.preview
+      if not preview.config.use_image_nvim or preview.bufnr ~= preview.scratch then
+        return
+      end
+      -- Only materialize a named buffer for a matching image integration.
+      -- Respect custom hijack patterns from an already configured image.nvim.
+      local patterns = { "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif" }
+      if vim.fn.exists("#image.nvim") == 1 then
+        patterns = {}
+        for _, autocmd in
+          ipairs(api.nvim_get_autocmds({ group = "image.nvim", event = "BufWinEnter" }))
+        do
+          patterns[#patterns + 1] = autocmd.pattern
+        end
+      end
+      for _, pattern in ipairs(patterns) do
+        if vim.fn.match(args.path, vim.fn.glob2regpat(pattern)) >= 0 then
+          local bufnr = args.bufnr
+          if bufnr and try_load_image_nvim_buf(preview.winid, bufnr) then
+            api.nvim_win_set_buf(preview.winid, bufnr)
+            return { handled = try_load_image_nvim_buf(preview.winid, bufnr) }
+          end
+          return
+        end
+      end
+    end,
+  })
 end
 
-events.subscribe({
-  event = events.NEO_TREE_PREVIEW_BEFORE_RENDER,
-  ---@param args neotree.event.args.PREVIEW_BEFORE_RENDER
-  handler = function(args)
-    local preview = args.preview
-    local bufnr = args.bufnr
+-- Existing extensions expect a real target number when reading args.bufnr.
+-- A path-only subscriber should not create an unloaded buffer on every move.
+local function render_event(preview, bufnr, path)
+  ---@class neotree.event.args.PREVIEW_BEFORE_RENDER
+  local args = { preview = preview, bufnr = bufnr, path = path }
+  setmetatable(args, {
+    __index = function(t, key)
+      if key == "bufnr" and path ~= "" then
+        local buf = vim.fn.bufadd(path)
+        rawset(t, key, buf)
+        return buf
+      end
+    end,
+  })
+  return events.fire_event(events.NEO_TREE_PREVIEW_BEFORE_RENDER, args)
+end
 
-    if not preview.config.use_snacks_image then
-      return
-    end
-    -- check if snacks.image is available
-    local snacks_image_ok, image = pcall(require, "snacks.image")
-    if not snacks_image_ok then
-      local snacks_nvim_url = "https://github.com/folke/snacks.nvim"
-      log.debug(
-        "use_snacks_image was set but snacks.nvim was not found. Install from:",
-        snacks_nvim_url
-      )
-      return
-    end
-    local bufname = vim.api.nvim_buf_get_name(bufnr)
-    -- try attaching it
-    if image.supports(bufname) then
-      image.placement.new(preview.bufnr, bufname)
-      vim.bo[preview.bufnr].modifiable = true
-      return { handled = true } -- let snacks.image handle the rest
-    end
-  end,
-})
-events.subscribe({
-  event = events.NEO_TREE_PREVIEW_BEFORE_RENDER,
-  ---@param args neotree.event.args.PREVIEW_BEFORE_RENDER
-  handler = function(args)
-    local preview = args.preview
-    local bufnr = args.bufnr
-
-    if preview.config.use_image_nvim and try_load_image_nvim_buf(preview.winid, bufnr) then
-      -- calling the try method twice should be okay here, image.nvim should cache the image and displaying the image takes
-      -- really long anyways
-      vim.api.nvim_win_set_buf(preview.winid, bufnr)
-      return { handled = try_load_image_nvim_buf(preview.winid, bufnr) }
-    end
-  end,
-})
-
----Set the buffer in the preview window without executing BufEnter or BufWinEnter autocommands.
----@param bufnr number The buffer number of the buffer to set.
-function Preview:setBuffer(bufnr)
-  self:clearHighlight()
-  if bufnr == self.bufnr then
+local function highlight(buf, ft, size, lines)
+  -- Keep the existing large-file and long-line parser guards.
+  if not ft or ft == "" or not size or size > 1024 * 1024 or size > 1000 * #lines then
     return
   end
-  local eventignore = vim.opt.eventignore
-  vim.opt.eventignore:append("BufEnter,BufWinEnter")
+  local ok, lang = pcall(vim.treesitter.language.get_lang, ft)
+  lang = ok and lang or ft
+  if not pcall(vim.treesitter.start, buf, lang) then
+    vim.bo[buf].syntax = ft
+  end
+end
 
-  repeat
-    ---@class neotree.event.args.PREVIEW_BEFORE_RENDER
-    local args = {
-      preview = self,
-      bufnr = bufnr,
-    }
-    events.fire_event(events.NEO_TREE_PREVIEW_BEFORE_RENDER, args)
-
-    if self.config.use_float then
-      -- Workaround until https://github.com/neovim/neovim/issues/24973 is resolved or maybe 'previewpopup' comes in?
-      vim.fn.bufload(bufnr)
-      local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-      vim.api.nvim_buf_set_lines(self.bufnr, 0, -1, false, lines)
-      vim.api.nvim_win_set_buf(self.winid, self.bufnr)
-      -- I'm not sure why float windows won't show numbers without this
-      vim.wo[self.winid].number = true
-
-      -- code below is from mini.pick
-      -- only starts treesitter parser if the filetype is matching
-      local ft = vim.bo[bufnr].filetype
-      local bufsize = get_bufsize(bufnr)
-      if bufsize > 1024 * 1024 or bufsize > 1000 * #lines then
-        break -- goto end
-      end
-      local has_lang, lang = pcall(vim.treesitter.language.get_lang, ft)
-      lang = has_lang and lang or ft
-      local has_parser, parser =
-        pcall(vim.treesitter.get_parser, self.bufnr, lang, { error = false })
-      has_parser = has_parser and parser ~= nil
-      if has_parser then
-        has_parser = pcall(vim.treesitter.start, self.bufnr, lang)
-      end
-      if not has_parser then
-        vim.bo[self.bufnr].syntax = ft
-      end
-    else
-      vim.api.nvim_win_set_buf(self.winid, bufnr)
-      self.bufnr = bufnr
+function Preview:render(bufnr, path, row)
+  local request = {}
+  self.request = request
+  self:clearHighlight()
+  self:clearPlacement()
+  -- In-window previews can show an already open file directly. Never let
+  -- scratch writes or image placements touch the borrowed editor buffer.
+  local direct = not self.config.use_float and bufnr and api.nvim_buf_is_loaded(bufnr)
+  if not direct then
+    if not self.scratch then
+      self.scratch = api.nvim_create_buf(false, true)
+      vim.bo[self.scratch].bufhidden = "hide"
+      vim.bo[self.scratch].undolevels = -1
+      vim.keymap.set("n", "<Esc>", Preview.hide, { buffer = self.scratch })
     end
+    self.bufnr = self.scratch
+    pcall(vim.treesitter.stop, self.bufnr)
+    vim.bo[self.bufnr].syntax = ""
+    vim.bo[self.bufnr].modifiable = true
+    api.nvim_buf_set_lines(self.bufnr, 0, -1, false, {})
+  else
+    self.bufnr = bufnr
+  end
+  if self.displayed ~= self.bufnr then
+    api.nvim_win_set_buf(self.winid, self.bufnr)
+    self.displayed = self.bufnr
+  end
+  local result = render_event(self, bufnr, path)
+  -- A handler may have synchronously switched targets or closed this tree.
+  if self.request ~= request then
+    return
+  end
+  if type(result) == "table" and result.handled then
+    self.displayed = api.nvim_win_get_buf(self.winid)
+    return
+  end
+  if not self:ownsWindow() then
+    return
+  end
+  if direct then
+    return 0
+  end
+  local lines, ft, first, size = content.read(bufnr, path, row)
+  if self.request ~= request or not self:ownsWindow() then
+    return
+  end
+  api.nvim_buf_set_lines(self.bufnr, 0, -1, false, lines)
+  api.nvim_win_set_cursor(self.winid, { 1, 0 })
+  highlight(self.bufnr, ft, size, lines)
+  if self.request == request then
+    return first
+  end
+end
 
-  until true
-  vim.opt.eventignore = eventignore
+---Set the preview without executing BufEnter or BufWinEnter autocommands.
+---@param bufnr? integer
+---@param path? string
+---@param row? integer
+function Preview:setBuffer(bufnr, path, row)
+  if bufnr and (bufnr <= 0 or not api.nvim_buf_is_valid(bufnr)) then
+    bufnr = nil
+  end
+  path = bufnr and api.nvim_buf_get_name(bufnr) or path or ""
+  local eventignore = vim.o.eventignore
+  vim.opt.eventignore:append("BufEnter,BufWinEnter")
+  local ok, first = pcall(self.render, self, bufnr, path, row)
+  vim.o.eventignore = eventignore
+  if not ok then
+    error(first, 0)
+  end
+  return first
 end
 
 ---Move the cursor to the previewed position and center the screen.
@@ -432,7 +535,10 @@ function Preview:reveal()
   if not self.active or not self.winid or not pos then
     return
   end
-  vim.api.nvim_win_set_cursor(self.winid, { (pos[1] or 0) + 1, pos[2] or 0 })
+  if pos[1] < 0 or pos[1] >= api.nvim_buf_line_count(self.bufnr) then
+    return
+  end
+  vim.api.nvim_win_set_cursor(self.winid, { pos[1] + 1, pos[2] or 0 })
   vim.api.nvim_win_call(self.winid, function()
     vim.cmd("normal! zz")
   end)
@@ -457,6 +563,9 @@ function Preview:highlight_preview_range()
   end
 
   local start_line, end_line = start_pos[1], end_pos[1]
+  if start_line < 0 or start_line >= api.nvim_buf_line_count(self.bufnr) then
+    return
+  end
   local start_col, end_col = start_pos[2], end_pos[2]
   vim.api.nvim_buf_set_extmark(self.bufnr, neo_tree_preview_namespace, start_line, start_col, {
     hl_group = highlights.PREVIEW,
@@ -469,7 +578,7 @@ end
 
 ---Clear the preview highlight in the buffer currently in the preview window.
 function Preview:clearHighlight()
-  if type(self.bufnr) == "number" and vim.api.nvim_buf_is_valid(self.bufnr) then
+  if type(self.bufnr) == "number" and vim.api.nvim_buf_is_loaded(self.bufnr) then
     vim.api.nvim_buf_clear_namespace(self.bufnr, neo_tree_preview_namespace, 0, -1)
   end
 end
@@ -478,10 +587,11 @@ local toggle_state = false
 
 Preview.hide = function()
   toggle_state = false
-  if instance then
-    instance:revert()
-  end
+  local old = instance
   instance = nil
+  if old then
+    old:revert()
+  end
 end
 
 Preview.is_active = function()
@@ -492,26 +602,26 @@ end
 Preview.show = function(state)
   local node = assert(state.tree:get_node())
 
-  if instance then
-    instance:findWindow(state)
-  else
-    instance = Preview:new(state)
+  if instance and (instance.owner ~= state.winid or not instance:ownsWindow()) then
+    Preview.hide()
   end
-
+  instance = instance or Preview:new(state)
   local extra = node.extra or {}
-  local position = extra.position
-  local end_position = extra.end_position
-  local path = node.path or node:get_id()
-  local bufnr = extra.bufnr or vim.fn.bufadd(path)
-
-  if bufnr and bufnr > 0 and instance then
-    instance:preview(bufnr, position, end_position)
+  local path = node.path or (not extra.bufnr and node:get_id())
+  local bufnr = extra.bufnr
+  if not bufnr and path then
+    local existing = vim.fn.bufnr(path)
+    -- bufnr() also accepts patterns. Never preview another file's edits.
+    if existing > 0 and api.nvim_buf_get_name(existing) == vim.fn.fnamemodify(path, ":p") then
+      bufnr = existing
+    end
   end
+  instance:preview(bufnr, extra.position, extra.end_position, path)
 end
 
 ---@param state neotree.State
 Preview.toggle = function(state)
-  if toggle_state then
+  if toggle_state and instance and instance.owner == state.winid then
     Preview.hide()
   else
     Preview.show(state)
@@ -522,12 +632,15 @@ Preview.toggle = function(state)
       return
     end
     local winid = state.winid
-    local source_name = state.name
+    local current = instance
     local preview_event = {
       event = events.VIM_CURSOR_MOVED,
       handler = function()
-        local did_enter_preview = vim.api.nvim_get_current_win() == instance.winid
-        if not toggle_state or (did_enter_preview and instance.config.use_float) then
+        if current ~= instance then
+          return
+        end
+        local did_enter_preview = vim.api.nvim_get_current_win() == current.winid
+        if not toggle_state or (did_enter_preview and current.config.use_float) then
           return
         end
         if vim.api.nvim_get_current_win() == winid then
@@ -540,7 +653,7 @@ Preview.toggle = function(state)
       end,
       id = "preview-event",
     }
-    instance:subscribe(source_name, preview_event)
+    instance:subscribe(nil, preview_event)
   end
 end
 
