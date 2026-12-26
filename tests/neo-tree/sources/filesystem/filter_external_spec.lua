@@ -30,7 +30,7 @@ describe("Filesystem search", function()
       find_args = options.find_args,
       find_by_full_path_words = options.full_path_words,
       limit = options.limit,
-      fuzzy_finder_mode = true,
+      fuzzy_finder_mode = options.mode or true,
       filtered_items = options.filters or { visible = true },
       on_insert = function(err, path)
         if err then
@@ -55,7 +55,7 @@ describe("Filesystem search", function()
     assert.are.equal(0, exit_code)
     assert.are.same({}, errors)
     for i, path in ipairs(results) do
-      results[i] = vim.fn.fnamemodify(path, ":t")
+      results[i] = vim.fn.fnamemodify(utils.remove_trailing_slash(path), ":t")
     end
     table.sort(results)
     return results
@@ -112,6 +112,60 @@ describe("Filesystem search", function()
       assert.are.same({ "(auth).tsx" }, search("(auth", names, options))
       assert.are.same({ "c++.md" }, search("c++", names, options))
       assert.are.same({ "[slug].tsx" }, search("tsx [", names, options))
+    end
+  end)
+
+  for _, command in ipairs({ "fd", "fdfind", "find", "where" }) do
+    if vim.fn.executable(command) == 1 and (command ~= "find" or not utils.is_windows) then
+      it("scores literal subsequences and independent words with " .. command, function()
+        local opts = { command = command, fzy = true }
+        local names = {
+          "folder name/界面.txt",
+          "Café.cpp",
+          "café.cpp",
+          "x{ab}(c)+.cc",
+          "aabb",
+          "ab",
+          "noext",
+        }
+        assert.are.same({ "界面.txt" }, search("界", names, opts))
+        assert.are.same({ "界面.txt" }, search("面 folder", {}, opts))
+        assert.are.same({ "Café.cpp" }, search("CAFÉ", {}, opts))
+        assert.are.same({ "café.cpp" }, search("é", {}, opts))
+        assert.are.same({ "x{ab}(c)+.cc" }, search("{ab}(c)+.", {}, opts))
+        assert.are.same({ "aabb" }, search("bb aa", {}, opts))
+        assert.are.same({ "aabb" }, search("aa", {}, opts))
+        assert.are.same({ "aabb", "ab", "x{ab}(c)+.cc" }, search("ab ab", {}, opts))
+        assert.are.same({ "noext" }, search("noe", {}, opts))
+        assert.are.same({ "ozooz" }, search("z", { "ozooz" }, opts))
+        assert.are.same({}, search("aabb.", {}, opts))
+      end)
+    end
+  end
+
+  it("does not match pieces of different UTF-8 characters", function()
+    local fzy = require("neo-tree.sources.common.filters.filter_fzy")
+    assert.is_false(fzy.has_match("é", "à©"))
+  end)
+
+  it("handles literal backslashes and regex operators on Unix", function()
+    if utils.is_windows then
+      return
+    end
+    local name = [[a\b^$|[c]*?.txt]]
+    for _, cmd in ipairs({ fd, "find" }) do
+      if vim.fn.executable(cmd) == 1 then
+        assert.are.same({ name }, search([[\b^$|[c]*?]], { name }, { command = cmd, fzy = true }))
+      end
+    end
+  end)
+
+  it("returns only directories for a directory query", function()
+    for _, cmd in ipairs({ fd, "find" }) do
+      if cmd ~= "find" or not utils.is_windows and vim.fn.executable(cmd) == 1 then
+        local opts = { command = cmd, fzy = true, mode = "directory" }
+        assert.are.same({ "nested" }, search("nsd", { "nested/nested.txt" }, opts))
+      end
     end
   end)
 

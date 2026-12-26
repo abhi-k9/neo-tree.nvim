@@ -47,6 +47,7 @@ end
 ---@field timer? uv.uv_timer_t
 ---@field current fun(): boolean
 ---@field limited? boolean
+---@field fuzzy? boolean
 
 local default_owner = {}
 
@@ -264,6 +265,10 @@ M.filter_files_external = function(
       append("--no-ignore")
     end
     append("--color", "never")
+    if request.fuzzy then
+      -- Match fzy's case folding. Explicit find_args still take precedence.
+      append("--ignore-case")
+    end
     -- Rejected dotfiles must not consume the result limit.
     if fd_supports_max_results and not ignore.keep_dotfile then
       if 0 < limit and limit < math.huge then
@@ -314,7 +319,10 @@ M.filter_files_external = function(
     if kind.executable then
       append("-executable")
     end
-    if glob ~= nil and not full_path then
+    if request.fuzzy then
+      -- Works on BSD find too, which has no GNU -regextype option.
+      append("-ipath", glob)
+    elseif glob ~= nil and not full_path then
       append("-iname", glob)
     elseif glob ~= nil and full_path then
       local words = utils.split(glob, " ")
@@ -390,16 +398,46 @@ M.filter_files_external = function(
   end
 end
 
+-- Each word is an independent subsequence. Filtering on one long word
+-- keeps repeats without imposing an order between words. fzy checks all
+-- terms, including punctuation omitted from find's locale-dependent glob.
+local function fuzzy_pattern(cmd, word)
+  if cmd == "where" then
+    -- where /r matches basenames with DOS wildcards, never full paths.
+    return "*", nil
+  end
+  local chars = {}
+  for char in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    if cmd == "find" then
+      if char:match("^[%w_%-%.]$") then
+        chars[#chars + 1] = char
+      end
+    else
+      chars[#chars + 1] = char:gsub("([\\.^$|?*+(){}%[%]])", "\\%1")
+    end
+  end
+  if cmd == "find" then
+    return "*" .. table.concat(chars, "*") .. "*", nil
+  end
+  return nil, table.concat(chars, ".*")
+end
+
 local function fzy_sort_get_total_score(terms, path)
   local fzy = require("neo-tree.sources.common.filters.filter_fzy")
+  if #terms == 0 then
+    return nil
+  end
+  if path:find("[\128-\255]") then
+    path = vim.fn.tolower(path)
+  end
   local total_score = 0
-  for _, term in ipairs(terms) do -- spaces in `opts.term` are treated as `and`
+  for _, term in ipairs(terms) do
     if not fzy.has_match(term, path) then
-      return 0
+      return nil
     end
     local score = fzy.score(term, path)
-    if score == fzy.get_score_min() then -- if any not found, end searching
-      return 0
+    if score == fzy.get_score_min() then
+      return nil
     end
     total_score = total_score + score
   end
@@ -409,7 +447,7 @@ end
 local function modify_parent_scores(result_scores, path, score)
   local parent, _ = utils.split_path(path)
   while parent ~= nil do -- back propagate the score to its ancesters
-    if score > (result_scores[parent] or 0) then
+    if score > (result_scores[parent] or -math.huge) then
       result_scores[parent] = score
       parent, _ = utils.split_path(parent)
     else
@@ -426,32 +464,20 @@ M.fzy_sort_files = function(opts, state)
   local limit = opts.limit or 100
   local full_path_words = opts.find_by_full_path_words
   local fuzzy_finder_mode = opts.fuzzy_finder_mode
+  local cmd = get_find_command(state)
   local pwd = opts.path
-  if pwd:sub(-1) ~= "/" then
-    pwd = pwd .. "/"
+  if pwd:sub(-1) ~= utils.path_separator then
+    pwd = pwd .. utils.path_separator
   end
-  local pwd_length = #pwd
-  local terms = {}
-  for term in string.gmatch(opts.term, "[^%s]+") do -- space split opts.term
-    terms[#terms + 1] = term
-  end
-
-  -- The base search is anything that contains the characters in the term
-  -- The fzy score is then used to sort the results
-  local chars = {}
-  local regex = ".*"
-  for _, term in ipairs(terms) do
-    -- Do not split UTF-8 characters: fd rejects patterns that are not valid UTF-8.
-    for c in term:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-      if not chars[c] then
-        chars[c] = true
-        -- fd and find escape special characters differently, so leave those to the fzy score.
-        if not c:find("[\\.^$|?*+(){}%[%]]") then
-          regex = regex .. c .. ".*"
-        end
-      end
+  local terms, longest = {}, ""
+  for term in opts.term:gmatch("%S+") do
+    terms[#terms + 1] = vim.fn.tolower(term)
+    if #term > #longest then
+      longest = term
     end
   end
+  request.fuzzy = true
+  local glob, regex = fuzzy_pattern(cmd, longest)
 
   local result_counter = 0
   local scores = {}
@@ -459,12 +485,12 @@ M.fzy_sort_files = function(opts, state)
   local function on_insert(err, path)
     if not err then
       local relative_path = path
-      if not full_path_words and #path > pwd_length and path:sub(1, pwd_length) == pwd then
-        relative_path = "./" .. path:sub(pwd_length + 1)
+      if not full_path_words and path:sub(1, #pwd) == pwd then
+        relative_path = path:sub(#pwd + 1)
       end
-      scores[path] = 0
       local score = fzy_sort_get_total_score(terms, relative_path)
-      if score > 0 then
+      -- A valid match can have a zero or negative gap score.
+      if score then
         scores[path] = score
         result_counter = result_counter + 1
         modify_parent_scores(scores, path, score)
@@ -477,9 +503,9 @@ M.fzy_sort_files = function(opts, state)
   end
 
   M.filter_files_external(
-    get_find_command(state),
+    cmd,
     pwd,
-    nil,
+    glob,
     regex,
     true,
     { directory = fuzzy_finder_mode == "directory", file = fuzzy_finder_mode ~= "directory" },

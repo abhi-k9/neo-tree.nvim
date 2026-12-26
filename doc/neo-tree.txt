@@ -459,8 +459,11 @@ D = fuzzy_finder_directory: Like fuzzy_finder above, but only shows directories.
 # = fuzzy_sorter:           Sort the tree recursively based on fzy algorithm,
                             showing top score files. Space separated keywords
                             are treated as `and` which will be useful to narrow
-                            down as you type. The file list is taken from fd
-                            and other programs mentioned in `fuzzy_finder`.
+                            down as you type. Each word matches a literal
+                            subsequence, including repeated letters and
+                            punctuation. Words can match in any order. The
+                            external command narrows the candidate list and
+                            fzy checks every word before the result limit.
                             `fuzzy_sorter_directory` can be used to show list
                             of directories instead.
 
