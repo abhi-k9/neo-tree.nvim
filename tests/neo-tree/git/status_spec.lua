@@ -48,7 +48,53 @@ describe("git status with a baseline", function()
 
   after_each(function()
     u.clear_environment()
+    u.fs.remove_dir(repo, true)
   end)
+
+  -- Run each collector against a fresh worktree so a cache hit cannot
+  -- conceal a parser failure in the other collector.
+  for _, mode in ipairs({ "sync", "async" }) do
+    it(
+      "reports a lone merge conflict without changing the index or file (" .. mode .. ")",
+      function()
+        local other = git_cmd(repo, "rev-parse", "HEAD")
+        git_cmd(repo, "checkout", "--quiet", "--detach", base)
+        u.fs.write_file(tracked_file, { "ours" })
+        commit(repo)
+        local merge = vim.fn.system({
+          "git",
+          "-C",
+          repo,
+          "-c",
+          "user.name=Neo-tree tests",
+          "-c",
+          "user.email=neo-tree@example.com",
+          "-c",
+          "rerere.enabled=false",
+          "merge",
+          "--no-commit",
+          other,
+        })
+        assert.are.equal(1, vim.v.shell_error, merge)
+        local entries = git_cmd(repo, "ls-files", "--stage")
+        local contents = vim.fn.readfile(tracked_file, "b")
+        local status
+        if mode == "async" then
+          git.status_async(repo, nil, { batch_size = 1 }, function(root)
+            status = root and git.worktrees[root].status
+          end)
+          u.wait_for(function()
+            return status ~= nil
+          end)
+        else
+          status = git.status(repo)
+        end
+        assert.are.same({ [tracked_file] = "UU" }, status)
+        assert.are.equal(entries, git_cmd(repo, "ls-files", "--stage"))
+        assert.are.same(contents, vim.fn.readfile(tracked_file, "b"))
+      end
+    )
+  end
 
   it("collapses ignored directories only when requested and keeps untracked files", function()
     local build = utils.path_join(repo, "build")

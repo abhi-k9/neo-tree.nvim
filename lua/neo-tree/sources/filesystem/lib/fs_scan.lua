@@ -255,7 +255,15 @@ local job_complete = function(context, skip_render_context)
   if not skip_render_context then
     vim.schedule(function()
       if context.current() then
-        render_context(context)
+        -- A kept filter or a clear can complete while another tab is
+        -- active. Render in the original window without changing focus.
+        if state.tabid ~= vim.api.nvim_get_current_tabpage() then
+          vim.api.nvim_win_call(state.winid, function()
+            render_context(context)
+          end)
+        else
+          render_context(context)
+        end
       end
     end)
   end
@@ -587,7 +595,10 @@ local handle_search_pattern = function(context)
         file_items.create_item(context, path)
       end
     end,
-    on_exit = function()
+    on_exit = function(code)
+      if code == -1 then
+        log.warn("Could not start filesystem search. Check find_command or install fd.")
+      end
       job_complete(context)
     end,
   }

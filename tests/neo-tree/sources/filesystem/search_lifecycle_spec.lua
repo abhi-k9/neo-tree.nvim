@@ -150,6 +150,21 @@ describe("Filesystem search lifetime", function()
     assert.are.same({ 0 }, exits)
   end)
 
+  it("completes without launching a job if no search tool is installed", function()
+    local opts = options()
+    opts.find_command = nil
+    local executable = vim.fn.executable
+    vim.fn.executable = function()
+      return 0
+    end
+    local ok, err = pcall(filter.find_files, opts)
+    vim.fn.executable = executable
+    assert(ok, err)
+    assert.matches("No supported search command", results[1])
+    assert.are.same({ -1 }, exits)
+    assert.are.same({}, jobs)
+  end)
+
   it("reports a failed spawn and permits the next request", function()
     local start = vim.fn.jobstart
     vim.fn.jobstart = function()
@@ -203,6 +218,37 @@ describe("Filesystem search window", function()
       return done
     end)
   end
+
+  it("accepts a shorter first edit when reopening a kept filter", function()
+    state.config = {}
+    state.search_pattern = "needle"
+    require("neo-tree.sources.filesystem.commands").fuzzy_finder(state)
+    drain()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { " need" })
+    assert.are.equal("need", state.search_pattern)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { " " })
+    assert.is_nil(state.search_pattern)
+    vim.api.nvim_set_current_win(state.winid)
+    drain()
+  end)
+
+  it("clears the original filter after switching tabs without moving focus", function()
+    vim.cmd("tabnew")
+    local other = vim.api.nvim_get_current_win()
+    vim.cmd("tabprevious")
+    state.config = {}
+    require("neo-tree.sources.filesystem.commands").fuzzy_finder(state)
+    drain()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { " needle" })
+    local request = state._search
+    vim.cmd("tabnext")
+    drain()
+    assert.are.equal(other, vim.api.nvim_get_current_win())
+    assert.is_nil(state.search_pattern)
+    assert.is_false(request.current())
+    vim.cmd("tabclose")
+    assert.is_nil(state.tree:get_nodes()[1].search_pattern)
+  end)
 
   it("does not reopen a closed tree for the queued clear-filter draw", function()
     state.search_pattern = "needle"

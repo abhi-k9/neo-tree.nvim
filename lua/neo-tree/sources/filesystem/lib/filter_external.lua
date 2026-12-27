@@ -51,6 +51,8 @@ end
 
 local default_owner = {}
 
+-- Release the handle before stopping it. Exit may already be queued, and
+-- a second cancellation must never try to stop the same job again.
 local function stop_job(request)
   local job = request.job
   request.job = nil
@@ -116,7 +118,7 @@ end
 -- Reaching a result limit completes this search successfully. An insert
 -- callback may have already started another search on the same tree.
 local function finish(request)
-  if request.current() and request.job and not request.limited then
+  if request.current() and request.job then
     request.limited = true
     stop_job(request)
   end
@@ -285,6 +287,15 @@ M.filter_files_external = function(
     end
   end
 
+  local function failed(message)
+    if request.current() and on_insert then
+      on_insert(message, message)
+    end
+    if request.current() and on_exit then
+      on_exit(-1)
+    end
+  end
+
   if cmd == "fd" or cmd == "fdfind" then
     if ignore.keep_dotfile then
       -- Let individual dotfiles reach the filter without descending into hidden trees.
@@ -364,22 +375,17 @@ M.filter_files_external = function(
     end
     append("-print")
     append_find_args()
-  elseif cmd == "fzf" then
-    -- This does not work yet, there's some kind of issue with how fzf uses stdout
-    error("fzf is not a supported find_command")
-    append_find_args()
-    append("--no-sort", "--no-expect", "--filter", glob or regex) -- using the raw term without glob patterns
   elseif cmd == "where" then
     append_find_args()
     -- where.exe rejects forward slashes in /r roots. The job already
     -- starts in path and where returns absolute names for ".".
     append("/r", ".", glob or regex)
   else
-    return { "No search command found!" }
+    return failed("No supported search command found (fd, fdfind, find or where)")
   end
 
-  -- A Neovim job ID refers to this invocation, even after its OS PID is
-  -- reused. Never signal a cached PID or cancel whichever search runs next.
+  -- Job IDs and system handles belong to this invocation. Never signal a
+  -- cached PID or cancel whichever search runs next.
   if not request.current() then
     return
   end
@@ -425,11 +431,7 @@ M.filter_files_external = function(
     request.job = id
   else
     -- A missing executable can raise E475 instead of returning -1.
-    local err = "Could not start filesystem search: " .. cmd .. " (" .. tostring(id) .. ")"
-    consume(err, err)
-    if request.current() and on_exit then
-      on_exit(-1)
-    end
+    failed("Could not start filesystem search: " .. cmd .. " (" .. tostring(id) .. ")")
   end
 end
 
@@ -518,7 +520,9 @@ M.fzy_sort_files = function(opts, state)
   local scores = {}
   state.fzy_sort_result_scores = scores
   local function on_insert(err, path)
-    if not err then
+    if err then
+      opts.on_insert(err, path)
+    else
       local relative_path = path
       if not full_path_words and path:sub(1, #pwd) == pwd then
         relative_path = path:sub(#pwd + 1)

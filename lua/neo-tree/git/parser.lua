@@ -162,13 +162,9 @@ M.parse_status_porcelain = function(
       end
     end
   elseif porcelain_version == 2 then
-    local status_beginning_chars = "12u?!"
-    -- Skip lines until we arrive at a status. this should exclude comments, warnings, and fatal messages
-    while line do
-      local first_char = line:sub(1, 1)
-      if status_beginning_chars:find(first_char, 1, true) then
-        break
-      end
+    -- An unmerged record (u) can be the only tracked entry. Require
+    -- the separator too, so a diagnostic starting with "u" is skipped.
+    while line and not line:match("^[12u?!] ") do
       line = status_iter()
     end
 

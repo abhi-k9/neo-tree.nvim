@@ -105,6 +105,8 @@ describe("git parser", function()
 
   it("parses v2 output when unmerged entries come first", function()
     local porcelain_v2_status = {
+      "unable to access a directory",
+      "# branch.head main",
       "u UU N... 100644 100644 100644 100644 846c1fabd482d05b6e1039e970bcb6b73d640dc2 0058a29e63ae9dbfc1d3c64a20c56282c2219b33 3d86a78393c13896aaa5e167a6175042d9bf4dd2 dir1/unmerged.txt",
       "? untracked.txt",
     }
