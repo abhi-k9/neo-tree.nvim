@@ -80,7 +80,9 @@ describe("Manager", function()
 
     it("keeps paths for files that have not been written yet", function()
       vim.api.nvim_buf_set_name(0, "new.lua")
-      u.eq(vim.api.nvim_buf_get_name(0), manager.get_path_to_reveal())
+      -- Neovim may return forward slashes even when the tree uses backslashes.
+      local expected = require("neo-tree.utils").path_join(vim.fn.getcwd(), "new.lua")
+      u.eq(expected, manager.get_path_to_reveal())
     end)
   end)
 
