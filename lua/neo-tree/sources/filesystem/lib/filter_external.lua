@@ -43,7 +43,7 @@ end
 -- Searches in different trees can run concurrently. Direct callers without
 -- a tree still share a single slot.
 ---@class neotree.SearchRequest
----@field job? integer
+---@field job? integer|vim.SystemObj
 ---@field timer? uv.uv_timer_t
 ---@field current fun(): boolean
 ---@field limited? boolean
@@ -51,13 +51,15 @@ end
 
 local default_owner = {}
 
--- Release the channel before stopping it. Exit may already be queued, and
+-- Release the handle before stopping it. Exit may already be queued, and
 -- a second cancellation must never try to stop the same job again.
 local function stop_job(request)
-  local id = request.job
+  local job = request.job
   request.job = nil
-  if id then
-    pcall(vim.fn.jobstop, id)
+  if type(job) == "number" then
+    pcall(vim.fn.jobstop, job)
+  elseif job and not job:is_closing() then
+    job:kill(15)
   end
 end
 
@@ -137,6 +139,29 @@ local function read_lines(consume)
       end
     end
   end
+end
+
+-- On Windows jobstart runs where.exe without the editor's console code
+-- page. A filename such as 界面.txt can arrive as ??.txt, before scoring.
+-- vim.system keeps the console encoding. Feed its chunks through the same
+-- line reader and schedule all three callbacks in delivery order.
+local function start_where(argv, opts)
+  local function stream(callback)
+    return vim.schedule_wrap(function(_, data)
+      callback(nil, data and vim.split(data, "\n", { plain = true }) or { "" })
+    end)
+  end
+  return vim.system(
+    argv,
+    {
+      cwd = opts.cwd,
+      stdout = stream(opts.on_stdout),
+      stderr = stream(opts.on_stderr),
+    },
+    vim.schedule_wrap(function(result)
+      opts.on_exit(nil, result.code)
+    end)
+  )
 end
 
 ---@class neotree.FileKind
@@ -359,8 +384,8 @@ M.filter_files_external = function(
     return failed("No supported search command found (fd, fdfind, find or where)")
   end
 
-  -- A Neovim job ID refers to this invocation, even after its OS PID is
-  -- reused. Never signal a cached PID or cancel whichever search runs next.
+  -- Job IDs and system handles belong to this invocation. Never signal a
+  -- cached PID or cancel whichever search runs next.
   if not request.current() then
     return
   end
@@ -387,7 +412,9 @@ M.filter_files_external = function(
     end
   end
 
-  local ok, id = pcall(vim.fn.jobstart, vim.list_extend({ cmd }, args), {
+  local start = cmd == "where" and utils.is_windows and vim.system and start_where
+    or vim.fn.jobstart
+  local ok, id = pcall(start, vim.list_extend({ cmd }, args), {
     cwd = path,
     on_stdout = read_lines(consume),
     on_stderr = read_lines(function(line)
@@ -400,7 +427,7 @@ M.filter_files_external = function(
       end
     end,
   })
-  if ok and id > 0 then
+  if ok and (type(id) == "table" or id > 0) then
     request.job = id
   else
     -- A missing executable can raise E475 instead of returning -1.

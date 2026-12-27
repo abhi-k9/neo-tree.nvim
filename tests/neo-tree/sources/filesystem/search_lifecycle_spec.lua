@@ -6,7 +6,7 @@ local renderer = require("neo-tree.ui.renderer")
 -- Control the delivery of buffered data and exit notifications independently
 -- of cancellation. The matching tests in filter_external_spec use real jobs.
 describe("Filesystem search lifetime", function()
-  local jobstart, jobstop = vim.fn.jobstart, vim.fn.jobstop
+  local jobstart, jobstop, system = vim.fn.jobstart, vim.fn.jobstop, vim.system
   local jobs, stopped, results, exits
 
   before_each(function()
@@ -23,7 +23,7 @@ describe("Filesystem search lifetime", function()
 
   after_each(function()
     filter.cancel()
-    vim.fn.jobstart, vim.fn.jobstop = jobstart, jobstop
+    vim.fn.jobstart, vim.fn.jobstop, vim.system = jobstart, jobstop, system
   end)
 
   local function options()
@@ -50,6 +50,7 @@ describe("Filesystem search lifetime", function()
       argv, cwd = command, callbacks.cwd
       return 1
     end
+    vim.system = vim.fn.jobstart
     filter.find_files(opts)
     assert.are.equal(opts.path, cwd)
     assert.are.same({ "where", "/r", ".", "*a*" }, argv)
