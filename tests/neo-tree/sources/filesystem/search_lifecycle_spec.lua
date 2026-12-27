@@ -41,6 +41,22 @@ describe("Filesystem search lifetime", function()
     }
   end
 
+  it("runs where relative to the job directory even for forward-slash roots", function()
+    local opts = options()
+    opts.path = "C:/source folder"
+    opts.find_command = "where"
+    local argv, cwd
+    vim.fn.jobstart = function(command, callbacks)
+      argv, cwd = command, callbacks.cwd
+      return 1
+    end
+    filter.find_files(opts)
+    assert.are.equal(opts.path, cwd)
+    assert.are.same({ "where", "/r", ".", "*a*" }, argv)
+    filter.fzy_sort_files(opts, { find_command = "where" })
+    assert.are.same({ "where", "/r", ".", "*" }, argv)
+  end)
+
   it("ignores late output and exit from an identical replaced query", function()
     filter.find_files(options())
     filter.find_files(options())
