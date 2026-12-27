@@ -1,5 +1,10 @@
 # Neo-tree.nvim
 
+This is the [abhi-k9 maintained fork](FORK.md) of
+[nvim-neo-tree/neo-tree.nvim](https://github.com/nvim-neo-tree/neo-tree.nvim).
+The examples below use upstream. For this fork use `"abhi-k9/neo-tree.nvim"`
+with `branch = "main"` in the same plugin spec.
+
 Neo-tree is a Neovim plugin to browse the file system and other tree like
 structures in whatever style suits you, including sidebars, floating windows,
 netrw split style, or all of them at once!
