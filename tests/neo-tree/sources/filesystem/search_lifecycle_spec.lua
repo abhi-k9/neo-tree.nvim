@@ -7,7 +7,7 @@ local renderer = require("neo-tree.ui.renderer")
 -- of cancellation. The matching tests in filter_external_spec use real jobs.
 describe("Filesystem search lifetime", function()
   local jobstart, jobstop, system = vim.fn.jobstart, vim.fn.jobstop, vim.system
-  local jobs, stopped, results, exits
+  local jobs, stopped, results, exits, restore_os
 
   before_each(function()
     jobs, stopped, results, exits = {}, {}, {}, {}
@@ -23,6 +23,10 @@ describe("Filesystem search lifetime", function()
 
   after_each(function()
     filter.cancel()
+    if restore_os then
+      restore_os()
+      restore_os = nil
+    end
     vim.fn.jobstart, vim.fn.jobstop, vim.system = jobstart, jobstop, system
   end)
 
@@ -56,6 +60,41 @@ describe("Filesystem search lifetime", function()
     assert.are.same({ "where", "/r", ".", "*a*" }, argv)
     filter.fzy_sort_files(opts, { find_command = "where" })
     assert.are.same({ "where", "/r", ".", "*" }, argv)
+  end)
+
+  it("keeps split UTF-8 and discards queued output from a stopped where process", function()
+    restore_os = u.os_to_windows(true)
+    local opts = options()
+    opts.path, opts.term, opts.limit = "C:/src", "界", 1
+    vim.system = function(_, callbacks, done)
+      local job = {
+        is_closing = function()
+          return false
+        end,
+        kill = function(self)
+          table.insert(stopped, self)
+        end,
+        stdout = callbacks.stdout,
+        done = done,
+      }
+      table.insert(jobs, job)
+      return job
+    end
+    local state = { find_command = "where" }
+    filter.fzy_sort_files(opts, state)
+    jobs[1].stdout(nil, "界-old\r\n")
+    filter.fzy_sort_files(opts, state)
+    jobs[1].done({ code = 1 })
+    local file = "C:\\src\\界面.txt"
+    jobs[2].stdout(nil, file:sub(1, 8))
+    jobs[2].stdout(nil, file:sub(9) .. "\r\n界-extra\r\n")
+    jobs[2].done({ code = 1 })
+    assert.is_true(vim.wait(1000, function()
+      return #exits > 0
+    end))
+    assert.are.same({ file }, results)
+    assert.are.same({ 0 }, exits)
+    assert.are.same({ jobs[1], jobs[2] }, stopped)
   end)
 
   it("ignores late output and exit from an identical replaced query", function()
