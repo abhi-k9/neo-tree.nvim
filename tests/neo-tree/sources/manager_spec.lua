@@ -80,7 +80,10 @@ describe("Manager", function()
 
     it("keeps paths for files that have not been written yet", function()
       vim.api.nvim_buf_set_name(0, "new.lua")
-      u.eq(vim.api.nvim_buf_get_name(0), manager.get_path_to_reveal())
+      u.eq(
+        require("neo-tree.utils").normalize_path(vim.api.nvim_buf_get_name(0)),
+        manager.get_path_to_reveal()
+      )
     end)
   end)
 
