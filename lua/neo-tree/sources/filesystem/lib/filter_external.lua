@@ -340,7 +340,9 @@ M.filter_files_external = function(
     append("--no-sort", "--no-expect", "--filter", glob or regex) -- using the raw term without glob patterns
   elseif cmd == "where" then
     append_find_args()
-    append("/r", path, glob or regex)
+    -- where.exe rejects forward slashes in /r roots. The job already
+    -- starts in path and where returns absolute names for ".".
+    append("/r", ".", glob or regex)
   else
     return { "No search command found!" }
   end
@@ -465,7 +467,7 @@ M.fzy_sort_files = function(opts, state)
   local full_path_words = opts.find_by_full_path_words
   local fuzzy_finder_mode = opts.fuzzy_finder_mode
   local cmd = get_find_command(state)
-  local pwd = opts.path
+  local pwd = utils.is_windows and utils.windowize_path(opts.path) or opts.path
   if pwd:sub(-1) ~= utils.path_separator then
     pwd = pwd .. utils.path_separator
   end
