@@ -439,8 +439,9 @@ option:
 
 / = fuzzy_finder:           Filter the tree recursively, searching for
                             files and folders that contain the specified term as
-                            you type. This will use fd if it is installed, or
-                            find, or where on Windows.
+                            you type. Neo-tree tries fdfind or fd first, then
+                            find on Unix or where on Windows. Install fd for
+                            Git ignore rules and directory searches on Windows.
 
                             Use the arrow keys to select a result. By default,
                             <Enter> opens it and clears the filter. <Esc> clears
@@ -450,6 +451,8 @@ option:
                             Changing the query cancels the previous search in
                             this tree. Closing the tree cancels pending results
                             without interrupting searches in other tabs.
+                            Switching tabs dismisses the prompt. A filter kept
+                            with <S-CR> can finish in its original tab.
 
 D = fuzzy_finder_directory: Like fuzzy_finder above, but only shows directories.
                             Pressing <enter> on a directory will clear the

@@ -38,7 +38,6 @@ M.show_filter = function(
       and state.winid == winid
       and not state.disposed
       and renderer.window_exists(state)
-      and state.tabid == vim.api.nvim_get_current_tabpage()
   end
   local height = vim.api.nvim_win_get_height(winid)
   local scroll_padding = 3
@@ -123,18 +122,28 @@ M.show_filter = function(
     state.open_folders_before_search = renderer.get_expanded_nodes(state.tree)
   end
 
-  local waiting_for_default_value = utils.truthy(state.search_pattern)
   local input = Input(popup_options, {
     prompt = " ",
     default_value = state.search_pattern,
     -- NUI distinguishes cancellation from submission after unmount.
     on_close = function()
-      if current() and fuzzy_finder_mode and state.search_pattern and not keep_filter_on_submit then
-        fs.reset_search(state, true)
+      if state._filter_prompt ~= prompt or not fuzzy_finder_mode or keep_filter_on_submit then
+        return
+      end
+      if state.search_pattern and state.path == path and not state.disposed then
+        -- BufLeave can finish in another tab or after the tree was closed.
+        -- Clear the query in its owner without acquiring a new window.
+        if current() then
+          vim.api.nvim_win_call(winid, function()
+            fs.reset_search(state, true)
+          end)
+        elseif not renderer.window_exists(state) then
+          fs.reset_search(state, false)
+        end
       end
     end,
     on_submit = function(value)
-      if not current() then
+      if not current() or state.tabid ~= vim.api.nvim_get_current_tabpage() then
         return
       end
       if value == "" then
@@ -154,14 +163,8 @@ M.show_filter = function(
       if not search_as_you_type or not current() then
         return
       end
-      -- apparently when a default value is set, on_change fires for every character
-      if waiting_for_default_value then
-        if state.search_pattern and #value < #state.search_pattern then
-          return
-        else
-          waiting_for_default_value = false
-        end
-      end
+      -- NUI sets the default before attaching on_change. The first edit
+      -- can be a backspace or a clear of a previously kept filter.
       if value == state.search_pattern then
         return
       elseif value == nil then
@@ -204,8 +207,11 @@ M.show_filter = function(
         -- Retire the previous job now, before waiting for the next query.
         local request = filter_external.begin(state)
         request.timer = vim.defer_fn(function()
+          request.timer = nil
           if current() and request.current() then
-            fs._navigate_internal(state, nil, nil, callback)
+            vim.api.nvim_win_call(winid, function()
+              fs._navigate_internal(state, nil, nil, callback)
+            end)
           end
         end, delay)
       end
