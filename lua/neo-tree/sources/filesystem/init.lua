@@ -199,7 +199,22 @@ end
 M.navigate = function(state, path, path_to_reveal, callback, async)
   state._ready = false
   log.trace("navigate", path, path_to_reveal, async)
-  utils.debounce("filesystem_navigate", function()
+  -- A refresh can be queued before get_items acquires the window. Only an
+  -- explicit open may start without a window. Never revive a closed tree.
+  local win = renderer.window_exists(state) and state.winid
+  local buf = state.bufnr
+  local id = ("filesystem_navigate:%s:%s"):format(state.tabid, state.id)
+  utils.debounce(id, function()
+    if state.disposed or state._closing then
+      return
+    end
+    if win and (state.winid ~= win or state.bufnr ~= buf or not renderer.window_exists(state)) then
+      return
+    end
+    if state.tabid ~= vim.api.nvim_get_current_tabpage() then
+      state.dirty = true
+      return
+    end
     M._navigate_internal(state, path, path_to_reveal, callback, async)
   end, 100, utils.debounce_strategy.CALL_FIRST_AND_LAST)
 end

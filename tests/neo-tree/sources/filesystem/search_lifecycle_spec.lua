@@ -250,6 +250,19 @@ describe("Filesystem search window", function()
     assert.is_nil(state.tree:get_nodes()[1].search_pattern)
   end)
 
+  it("drops a debounced refresh when its window closes before scanning", function()
+    local manager = require("neo-tree.sources.manager")
+    -- At least one refresh will trail the first call in the debounce period.
+    manager.refresh("filesystem")
+    manager.refresh("filesystem")
+    renderer.close(state)
+    local win = vim.api.nvim_get_current_win()
+    assert.is_false(vim.wait(250, function()
+      return renderer.window_exists(state)
+    end, 10))
+    assert.are.equal(win, vim.api.nvim_get_current_win())
+  end)
+
   it("does not reopen a closed tree for the queued clear-filter draw", function()
     state.search_pattern = "needle"
     fs.reset_search(state, false)

@@ -90,6 +90,8 @@ local function defer_function(id, frequency_in_ms, strategy, action)
     current_data.in_debounce_period = false
     if _fn ~= nil then
       M.debounce(id, _fn, frequency_in_ms, strategy, action)
+    else
+      tracked_functions[id] = nil
     end
   end, frequency_in_ms)
 end

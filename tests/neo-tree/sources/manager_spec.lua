@@ -10,7 +10,7 @@ local get_dirs = function(winid)
   local tabnr = vim.api.nvim_tabpage_get_number(vim.api.nvim_win_get_tabpage(winid))
   local winnr = vim.api.nvim_win_get_number(winid)
   return {
-    win = vim.fn.getcwd(winnr),
+    win = vim.fn.getcwd(winnr, tabnr),
     tab = vim.fn.getcwd(-1, tabnr),
     global = vim.fn.getcwd(-1, -1),
   }
@@ -146,7 +146,7 @@ describe("Manager", function()
     u.eq(ctx.tab2_dir, manager.get_cwd(state2))
   end)
 
-  it("should have correct tab cwd after  tabs order is changed", function()
+  it("should have correct tab cwd after reordering tabs", function()
     local ctx = setup_2_tabs()
 
     -- tab numbers should be the same as ids

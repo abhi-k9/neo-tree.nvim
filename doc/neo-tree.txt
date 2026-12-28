@@ -402,7 +402,8 @@ H  = toggle_hidden:  Toggle whether hidden (filtered items) are shown or not.
 
 R  = refresh:        Rescan the filesystem and redraw the tree. Changes made
                      within nvim should be detected automatically, but this is
-                     useful for changes made elsewhere.
+                     useful for changes made elsewhere. Closing the tree
+                     cancels a pending refresh for that window.
 
 o  = order_by...     Show help menu for order by choices.
 
