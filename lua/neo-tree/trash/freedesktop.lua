@@ -3,6 +3,10 @@ local uv = vim.uv or vim.loop
 local log = require("neo-tree.log")
 local utils = require("neo-tree.utils")
 local xdg = require("neo-tree.utils.xdg")
+-- Neovim 0.13 shortened the names in vim.uri.
+local uri = require("vim.uri")
+local encode = uri.encode or uri.uri_encode
+local decode = uri.decode or uri.uri_decode
 
 local M = {}
 ---@param path string
@@ -61,110 +65,6 @@ local function get_dev(path)
   return stat and stat.dev
 end
 
--- ---Implementation of the suggested algorithm for calculating the size of a trash directory.
--- ---@param path string
--- ---@return integer size
--- local function calc_dir_size(path)
---   local size = 0
---   local req = uv.fs_scandir(path)
---   if not req then
---     return 0
---   end
---
---   while true do
---     local name, type = uv.fs_scandir_next(req)
---     if not name then
---       break
---     end
---     local child_path = path .. "/" .. name
---     if type == "directory" then
---       size = size + calc_dir_size(child_path)
---     else
---       local stat = uv.fs_lstat(child_path)
---       size = size + (stat and stat.size or 0)
---     end
---   end
---   return size
--- end
---
--- ---@param trash_dir string
--- ---@param files_dir string
--- ---@param info_dir string
--- local function update_trash_size_cache(trash_dir, files_dir, info_dir)
---   local tmp_cache_path = os.tmpname() .. ".directorysizes.tmp"
---   local cache_file_path = utils.path_join(trash_dir, "directorysizes")
---
---   local hash = {}
---   local f = io.open(cache_file_path, "r")
---   if f then
---     for line in f:lines() do
---       local size, mtime, name = line:match("(%d+) (%d+) (.+)")
---       if size and mtime and name then
---         hash[vim.uri_decode(name, "rfc2396")] = {
---           size = tonumber(size),
---           mtime = tonumber(mtime),
---           seen = false,
---         }
---       end
---     end
---     f:close()
---   end
---
---   local total_size = 0
---
---   for name, nodetype in vim.fs.dir(files_dir, { depth = 1 }) do
---     if not name then
---       break
---     end
---
---     local item_path = utils.path_join(files_dir, name)
---
---     if nodetype == "directory" then
---       local info_path = utils.path_join(info_dir, name .. ".trashinfo")
---       local istat = uv.fs_stat(info_path)
---
---       if istat then
---         local mtime = istat.mtime.sec
---         local entry = hash[name]
---
---         if not entry or entry.mtime ~= mtime then
---           -- Cache miss or directory modified: recalculate
---           local calculated_size = calc_dir_size(item_path)
---           total_size = total_size + calculated_size
---           hash[name] = { size = calculated_size, mtime = mtime, seen = true }
---         else
---           -- Cache hit: use stored size
---           total_size = total_size + entry.size
---           entry.seen = true
---         end
---       end
---     else
---       local stat = uv.fs_lstat(item_path)
---       if stat then
---         total_size = total_size + stat.size
---       end
---     end
---   end
---
---   local out = io.open(tmp_cache_path, "w")
---   if not out then
---     return nil, "Could not update directorysizes file"
---   end
---   for name, data in pairs(hash) do
---     if data.seen then
---       out:write(string.format("%d %d %s\n", data.size, data.mtime, name))
---     end
---   end
---   out:close()
---
---   local success, err = uv.fs_rename(tmp_cache_path, cache_file_path)
---   if not success then
---     return nil, "Failed to update cache file: " .. (err or "unknown error")
---   end
---
---   return total_size
--- end
-
 ---@param trashed_filepath string
 ---@param trash_info_dir string
 ---@return string? restored_to
@@ -178,14 +78,19 @@ local function restore(trashed_filepath, trash_info_dir)
       "XDG trashinfo doesn't exist at " .. info_file_path .. ", cannot determine original path"
   end
 
+  local file, err = io.open(info_file_path, "r")
+  if not file then
+    return nil, err
+  end
   local original_path
-  for line in io.lines(info_file_path) do
+  for line in file:lines() do
     local encoded_path = line:match("^Path=([^\n]+)")
     if encoded_path then
-      original_path = vim.uri_decode(encoded_path, "rfc2396")
+      original_path = decode(encoded_path)
       break
     end
   end
+  file:close()
   if not original_path then
     return nil, ("Cannot determine original path of `%s`"):format(trashed_filepath)
   end
@@ -197,16 +102,10 @@ local function restore(trashed_filepath, trash_info_dir)
       "&Yes",
       "&No (default)",
     }
-    local confirm_code = 0
-    while confirm_code == 0 do
-      confirm_code = vim.fn.confirm(prompt, table.concat(choices, "\n"), 2, "Warning")
-    end
-    -- confirm_code == 1 means ok to overwrite
-    if confirm_code == 2 then
+    if vim.fn.confirm(prompt, table.concat(choices, "\n"), 2, "Warning") ~= 1 then
       return nil
     end
   end
-  -- Move the file to the trash/files directory
   local renamed, move_err = uv.fs_rename(trashed_filepath, original_path)
 
   if not renamed then
@@ -270,34 +169,43 @@ local trash_file = function(path, trash_files_dir, trash_info_dir)
   local _, filename = utils.split_path(path)
   assert(filename, "Could not determine filename for " .. path)
 
+  local record = ("[Trash Info]\nPath=%s\nDeletionDate=%s\n"):format(
+    encode(path, "rfc2396"),
+    os.date("%Y-%m-%dT%H:%M:%S")
+  )
+  -- The info file reserves a name across processes. Respect unfinished
+  -- moves and orphaned payloads, even when only one half exists.
+  local stem = vim.fn.fnamemodify(filename, ":t:r")
+  local suffix = filename:sub(#stem + 1)
   local counter = 0
-  -- Resolve pathname
-  local trash_filename = filename
-  local filename_root = vim.fn.fnamemodify(filename, ":t:r")
-  local filename_extension = vim.fn.fnamemodify(filename, ":e")
-  while uv.fs_lstat(utils.path_join(trash_files_dir, trash_filename)) do
-    counter = counter + 1
-    if filename_extension ~= "" then
-      trash_filename = ("%s[%s].%s"):format(filename_root, counter, filename_extension)
-    else
-      trash_filename = ("%s[%s]"):format(filename_root, counter)
+  local path_in_trash, info_file_path
+  while true do
+    local name = counter == 0 and filename or ("%s[%d]%s"):format(stem, counter, suffix)
+    path_in_trash = utils.path_join(trash_files_dir, name)
+    info_file_path = utils.path_join(trash_info_dir, name .. ".trashinfo")
+    local fd, err, code = uv.fs_open(info_file_path, "wx", 384)
+    if fd then
+      local exists, stat_err, stat_code = uv.fs_lstat(path_in_trash)
+      if not exists and stat_code == "ENOENT" then
+        local written, write_err = uv.fs_write(fd, record, 0)
+        local closed, close_err = uv.fs_close(fd)
+        if written == #record and closed then
+          break
+        end
+        uv.fs_unlink(info_file_path)
+        return nil, "Failed to write trashinfo: " .. (write_err or close_err or "short write")
+      end
+      uv.fs_close(fd)
+      uv.fs_unlink(info_file_path)
+      if not exists then
+        return nil, stat_err
+      end
+    elseif code ~= "EEXIST" then
+      return nil, "Failed to create trashinfo: " .. (err or "")
     end
+    counter = counter + 1
   end
 
-  local info_file_path = utils.path_join(trash_info_dir, trash_filename .. ".trashinfo")
-  local f, open_err = io.open(info_file_path, "w")
-  if not f then
-    return nil, "Failed to create trashinfo: " .. (open_err or "")
-  end
-  f:write(([[
-[Trash Info]
-Path=%s
-DeletionDate=%s
-]]):format(vim.uri_encode(path, "rfc2396"), os.date("%Y%m%dT%H:%M:%S")))
-  f:close()
-
-  -- Move the file to the trash/files directory
-  local path_in_trash = utils.path_join(trash_files_dir, trash_filename)
   local renamed, move_err = uv.fs_rename(path, path_in_trash)
 
   if not renamed then
@@ -368,10 +276,6 @@ M.generate_trashfunc = function(paths)
         all_trashed = all_trashed and (file_in_trash ~= nil)
       end
     end
-    -- local cache_updated, err = update_trash_size_cache(trash_dir, trash_files_dir, trash_info_dir)
-    -- if not cache_updated then
-    --   log.error(err)
-    -- end
     return all_trashed, M.generate_restorer(trashed_filepaths)
   end
 end

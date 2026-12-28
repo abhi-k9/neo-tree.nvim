@@ -467,6 +467,14 @@ M.copy_node = function(source, destination, callback, input_root)
   end, 'Copy "' .. name .. '" to:')
 end
 
+local function make_directory(destination)
+  local created, err = uv.fs_mkdir(destination, folder_perm)
+  if not created then
+    log.error("Could not create directory", destination, err)
+  end
+  return created
+end
+
 --- Create a new directory
 ---@param in_directory string
 ---@param callback fun(destination: string)
@@ -513,7 +521,9 @@ M.create_directory = function(in_directory, callback, input_root)
       end
 
       create_all_parents(destination)
-      uv.fs_mkdir(destination, folder_perm)
+      if not make_directory(destination) then
+        return
+      end
 
       vim.schedule(function()
         events.fire_event(events.FILE_ADDED, destination)
@@ -587,20 +597,18 @@ M.create_node = function(in_directory, callback, input_root)
 
       create_all_parents(destination)
       if is_dir then
-        uv.fs_mkdir(destination, 493)
-      else
-        local open_mode = uv.constants.O_CREAT + uv.constants.O_WRONLY + uv.constants.O_TRUNC
-        local fd = uv.fs_open(destination, open_mode, 420)
-        if not fd then
-          if not uv.fs_stat(destination) then
-            log.error("Could not create file " .. destination)
-            return
-          else
-            log.warn("Failed to complete file creation of " .. destination)
-          end
-        else
-          uv.fs_close(fd)
+        if not make_directory(destination) then
+          return
         end
+      else
+        -- Another writer (including a BEFORE_FILE_ADD handler) may have
+        -- created the path since the initial check. Never truncate it.
+        local fd, err = uv.fs_open(destination, "wx", 420)
+        if not fd then
+          log.error("Could not create file", destination, err)
+          return
+        end
+        uv.fs_close(fd)
       end
       complete()
     end

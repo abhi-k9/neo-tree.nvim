@@ -314,8 +314,9 @@ w = open_with_window_picker: Uses the `window-picker` plugin to select a window
 FILE ACTIONS                                            *neo-tree-file-actions*
 
 a    = add:                  Create a new file OR directory. Add a `/` to the
-                             end of the name to make a directory. This command
-                             supports an optional `config.show_path` option
+                             end of the name to make a directory. If another
+                             writer creates the file first, add leaves it intact.
+                             Supports an optional `config.show_path` option
                              which controls what portion of the path is shown
                              in the prompt. The choices for this option are:
 
@@ -1072,7 +1073,10 @@ MacOS:
 Linux:
 - `gio trash` (supports undo, and restoration)
 - Neo-tree's native implementation of the FreeDesktop XDG trash spec at
-`require('neo-tree.trash.freedesktop')`. (supports undo, and restoration)
+  `require('neo-tree.trash.freedesktop')` (Neovim 0.10+, same device).
+  It reserves a unique name and writes the restore information before moving
+  the file. If that write fails, the original stays in place. Dismissing the
+  overwrite prompt during restore keeps both copies.
 
 Windows:
 - `PowerShell` commands (supports restoration).
@@ -1085,7 +1089,7 @@ You can configure the command used by specifying `trash.command` in `setup()`:
         -- the default - uses built-ins.
         command = nil,
         -- Use Neo-tree's built-in freedesktop trasher over `gio trash`
-        -- command = function(...) require('neo-tree.trash.freedesktop').generate_trashfunc(...) end
+        -- command = require('neo-tree.trash.freedesktop').generate_trashfunc
       }
     })
 <

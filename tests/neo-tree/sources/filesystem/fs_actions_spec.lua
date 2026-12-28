@@ -97,3 +97,71 @@ describe("Filesystem deletion", function()
     assert.are.same({ "keep this content" }, vim.fn.readfile(marker))
   end)
 end)
+
+describe("Filesystem creation", function()
+  local inputs = require("neo-tree.ui.inputs")
+  local input, mkdir = inputs.input, uv.fs_mkdir
+  local root, handler
+
+  before_each(function()
+    require("neo-tree").setup({ enable_git_status = false })
+    root = u.fs.create_temp_dir()
+    inputs.input = function(_, _, submit)
+      submit("new.txt")
+    end
+  end)
+
+  after_each(function()
+    inputs.input, uv.fs_mkdir = input, mkdir
+    if handler then
+      require("neo-tree.events").unsubscribe(handler)
+      handler = nil
+    end
+    u.clear_environment()
+    u.fs.remove_dir(root, true)
+  end)
+
+  it("does not truncate a file created while the add hook runs", function()
+    local events = require("neo-tree.events")
+    handler = {
+      event = events.BEFORE_FILE_ADD,
+      handler = function(path)
+        u.fs.write_file(path, { "keep this content" })
+      end,
+    }
+    events.subscribe(handler)
+    local added = false
+    fs_actions.create_node(root, function()
+      added = true
+    end, root)
+    vim.wait(10)
+    assert.are.same({ "keep this content" }, vim.fn.readfile(utils.path_join(root, "new.txt")))
+    assert.is_false(added)
+  end)
+
+  it("does not report a directory when creation fails", function()
+    local added, attempted = false, false
+    uv.fs_mkdir = function()
+      attempted = true
+      return nil, "EACCES"
+    end
+    fs_actions.create_directory(root, function()
+      added = true
+    end, root)
+    uv.fs_mkdir = mkdir
+    vim.wait(10)
+    assert.is_true(attempted)
+    assert.is_false(added)
+  end)
+
+  it("reports a successfully created file", function()
+    local added
+    fs_actions.create_node(root, function(path)
+      added = path
+    end, root)
+    u.wait_for(function()
+      return added ~= nil
+    end)
+    assert.are.equal("file", uv.fs_stat(added).type)
+  end)
+end)
