@@ -204,7 +204,8 @@ function UniversalBackend:load(state)
     if not same_file(stat, uv.fs_lstat(filename)) then
       return nil, "Clipboard changed while awaiting confirmation"
     end
-    local ok, save_err = self:save({ name = state.name, clipboard = {} })
+    local empty = vim.tbl_extend("force", state, { clipboard = {} })
+    local ok, save_err = self:save(empty)
     if not ok then
       return nil, save_err
     end
