@@ -42,13 +42,20 @@ end
 ---@param path string
 function Watcher:start(path)
   if not self.active then
-    self.handle:start(path, flags, function(err, fname)
+    local started, start_err = self.handle:start(path, flags, function(err, fname)
+      if watchers[path] ~= self or not self.active then
+        return
+      end
       if err == "EPERM" then
         self:stop()
       end
       self.callback(err, fname)
     end)
-    self.active = true
+    if started then
+      self.active = true
+    else
+      log.debug("Could not watch folder:", path, start_err)
+    end
   end
 end
 
@@ -59,7 +66,14 @@ function Watcher:stop()
   end
 end
 
----Watch a directory for changes to it's children. Not recursive.
+function Watcher:close()
+  self:stop()
+  if not self.handle:is_closing() then
+    self.handle:close()
+  end
+end
+
+---Watch a directory for changes to its immediate children.
 ---@param path string The directory to watch.
 ---@param callback fun(err: string?, fname: string) The callback to call when a change is detected.
 ---@return neotree.sources.filesystem.Watcher?
@@ -94,7 +108,8 @@ M.updated_watched = function()
       w:start(path)
     else
       log.trace("No more references for fs watch on:", path, ", stopping.")
-      w:stop()
+      watchers[path] = nil
+      w:close()
     end
   end
 end
@@ -106,7 +121,7 @@ M.unwatch_folder = function(path, callback_id)
   local w = watchers[path]
   if w then
     log.trace("Decrementing references for fs watch on:", path, callback_id)
-    w.references = w.references - 1
+    w.references = math.max(0, w.references - 1)
   else
     log.trace("(unwatch_folder) No fs watch found for:", path)
   end
@@ -116,7 +131,7 @@ end
 ---sources.
 M.stop_watching = function()
   for _, h in pairs(watchers) do
-    h:stop()
+    h:close()
   end
   watchers = {}
 end
