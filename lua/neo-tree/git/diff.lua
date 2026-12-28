@@ -49,6 +49,7 @@ M.name_status_job = function(worktree_root, base, skip_bubbling, context, on_par
   utils.job(cmd, nil, function(code, stdout_chunks)
     if code ~= 0 then
       log.warn("Could not async diff HEAD vs", base)
+      on_parsed(false, {})
       return
     end
     local full_output = table.concat(stdout_chunks)

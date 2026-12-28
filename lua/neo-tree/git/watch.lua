@@ -33,7 +33,7 @@ M.watch = function(worktree_root, git_dir)
         return
       end
 
-      git.find_worktree_info(git_dir)
+      git.invalidate_missing_worktrees(worktree_root)
     end, 5000, utils.debounce_strategy.CALL_LAST_ONLY)
 
     vim.schedule(function()

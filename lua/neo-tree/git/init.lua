@@ -12,9 +12,6 @@ local co = coroutine
 ---@type metatable
 local weak_kv = { __mode = "kv" }
 
----@type metatable
-local weak_k = { __mode = "kv" }
-
 local M = {}
 
 ---@alias neotree.git.StatusCode string|[string]
@@ -29,6 +26,8 @@ local M = {}
 ---@field watcher neotree.sources.filesystem.Watcher?
 ---@field superproject_worktree_root string?
 ---@field status neotree.git.Status?
+---@field status_text string?
+---@field skip_bubbling boolean?
 ---@field status_progress neotree.git.WorktreeInfo.StatusProgress
 
 ---@class neotree.git.WorktreeInfo.StatusProgress
@@ -79,11 +78,13 @@ end
 
 ---@param worktree_root string
 local delete_worktree = function(worktree_root)
-  local existing_worktree = log.assert(
-    M.worktrees[worktree_root],
-    "Could not find worktree to delete for " .. worktree_root
-  )
-  M.worktrees[existing_worktree] = nil
+  local worktree = assert(M.worktrees[worktree_root])
+  M.worktrees[worktree_root] = nil
+  if worktree.watcher then
+    local watch = require("neo-tree.sources.filesystem.lib.fs_watch")
+    watch.unwatch_folder(worktree.git_dir)
+    watch.updated_watched()
+  end
   -- deleting worktree, invalidate root dir lookups
   M._upward_worktree_cache = setmetatable({}, weak_kv)
   vim.schedule(function()
@@ -97,21 +98,22 @@ end
 
 ---Invalidate cache for path and parents, updating trees as needed
 ---@param path string
-local invalidate_upward_worktrees = function(path)
+M.invalidate_missing_worktrees = function(path)
   ---@type string?
   local parent = path
 
   while parent do
     local worktree = M.worktrees[parent]
-    if worktree ~= nil then
-      delete_worktree(parent)
+    if worktree then
+      -- A failing rev-parse can also mean a transient Git or permission error.
+      local _, _, code = uv.fs_stat(worktree.git_dir)
+      if code == "ENOENT" then
+        delete_worktree(parent)
+      end
     end
     parent = utils.split_path(parent)
   end
 end
-
----@type table<string, string>
-local raw_status_text_cache = setmetatable({}, weak_k)
 
 ---@alias (private) neotree.git._StatusPorcelainVersion
 ---|1
@@ -123,7 +125,7 @@ M._supported_status_porcelain_version = nil
 
 ---@return neotree.git._StatusPorcelainVersion highest_supported_porcelain_version_if_git
 local find_status_porcelain_version = function()
-  if not vim.fn.executable("git") == 1 then
+  if vim.fn.executable("git") ~= 1 then
     log.debug("`git` not available")
     return false
   end
@@ -136,7 +138,7 @@ local find_status_porcelain_version = function()
   local major_str, minor_str = version_output_str:match("(%d+)%.(%d+)")
   local major, minor = tonumber(major_str), tonumber(minor_str)
 
-  local has_porcelain_v2 = major and major >= 2 and minor >= 12
+  local has_porcelain_v2 = major and minor and (major > 2 or major == 2 and minor >= 12)
   return has_porcelain_v2 and 2 or 1
 end
 
@@ -238,10 +240,10 @@ end
 M.status = function(path, base_lookup, skip_bubbling, status_opts)
   path = path or assert(uv.cwd())
   local worktree_root, git_dir, superproject_worktree_root = M.find_worktree_info(path)
+  if worktree_root ~= path then
+    M.invalidate_missing_worktrees(path)
+  end
   if not worktree_root then
-    if not git_dir then
-      invalidate_upward_worktrees(path)
-    end
     return nil, nil
   end
 
@@ -278,17 +280,14 @@ M.status = function(path, base_lookup, skip_bubbling, status_opts)
     git_status_over_base = git_diff.diff_name_status(worktree_root, base, skip_bubbling)
   end
 
-  local last_status_text = raw_status_text_cache[worktree_root]
+  local worktree = assert(M.worktrees[worktree_root])
   local status_text = raw_status_text:gsub("\001", "\000") -- to make the following cache check work
-  if status_text == last_status_text then
-    local worktree = assert(M.worktrees[worktree_root])
+  if status_text == worktree.status_text and skip_bubbling == worktree.skip_bubbling then
     if base then
       worktree.status_diff[base] = git_status_over_base
     end
     return worktree.status, worktree_root, git_status_over_base
   end
-  raw_status_text_cache[worktree_root] = status_text
-
   local status_iter = utils.gsplit_plain(status_text, "\000")
   local git_status = parser.parse_status_porcelain(
     status_porcelain_version,
@@ -297,6 +296,7 @@ M.status = function(path, base_lookup, skip_bubbling, status_opts)
     skip_bubbling
   )
 
+  worktree.status_text, worktree.skip_bubbling = status_text, skip_bubbling
   change_worktree_git_status(worktree_root, git_status, base, git_status_over_base, {
     tracked = true,
     ignored = true,
@@ -312,6 +312,11 @@ end
 ---@param skip_bubbling boolean?
 local git_status_job = function(cmd, context, on_parsed, skip_bubbling)
   utils.job(cmd, nil, function(code, stdout_chunks, stderr_chunks)
+    local worktree = M.worktrees[context.worktree_root]
+    if not worktree or worktree ~= context.owner then
+      on_parsed(nil)
+      return
+    end
     if code ~= 0 then
       local err = log.at.warn.format(
         "git status async process exited abnormally, code: %s, %s, %s",
@@ -324,14 +329,13 @@ local git_status_job = function(cmd, context, on_parsed, skip_bubbling)
     end
 
     local status_text = table.concat(stdout_chunks)
-    local past_raw_status_text = raw_status_text_cache[context.worktree_root]
-    ---@class neotree.git.StatusJobResult
-    if status_text == past_raw_status_text then
-      -- stdout text did not change.
-      on_parsed(M.worktrees[context.worktree_root].status)
+    skip_bubbling = not not skip_bubbling
+    if status_text == worktree.status_text and skip_bubbling == worktree.skip_bubbling then
+      -- Follow-up diff and ignored-file callbacks also use the context.
+      context.git_status = assert(worktree.status)
+      on_parsed(context.git_status)
       return
     end
-    raw_status_text_cache[context.worktree_root] = status_text
 
     local status_iter = utils.gsplit_plain(status_text, "\000")
     local parsing_task = co.create(parser.parse_status_porcelain)
@@ -350,7 +354,8 @@ local git_status_job = function(cmd, context, on_parsed, skip_bubbling)
       context.batch_delay,
       first_output,
       function(success, status_or_err)
-        if success then
+        if success and M.worktrees[context.worktree_root] == worktree then
+          worktree.status_text, worktree.skip_bubbling = status_text, skip_bubbling
           on_parsed(status_or_err)
         else
           on_parsed(nil, status_or_err)
@@ -368,16 +373,17 @@ end
 M.status_async = function(path, base_lookup, opts, callback)
   callback = callback or function() end
   M.find_worktree_info(path, function(worktree_root, git_dir, superproject_worktree_root)
+    if worktree_root ~= path then
+      M.invalidate_missing_worktrees(path)
+    end
     if not worktree_root then
       log.trace("status_async: not a git folder:", path)
-      if not git_dir then
-        invalidate_upward_worktrees(path)
-      end
       callback(nil)
       return
     end
 
     try_register_worktree(worktree_root, git_dir, superproject_worktree_root)
+    local owner = assert(M.worktrees[worktree_root])
 
     log.trace("git.status_async called for", worktree_root)
 
@@ -385,7 +391,7 @@ M.status_async = function(path, base_lookup, opts, callback)
     utils.debounce(event_id, function()
       vim.schedule(function()
         local git_status_porcelain_version = get_status_porcelain_version()
-        if not git_status_porcelain_version then
+        if not git_status_porcelain_version or M.worktrees[worktree_root] ~= owner then
           callback(nil)
           return
         end
@@ -394,6 +400,7 @@ M.status_async = function(path, base_lookup, opts, callback)
         local paths = scope_to_path and { path } or nil
         ---@class neotree.git.JobContext
         local ctx = {
+          owner = owner,
           porcelain_version = git_status_porcelain_version,
           worktree_root = worktree_root,
           paths = paths,
@@ -405,13 +412,12 @@ M.status_async = function(path, base_lookup, opts, callback)
           batch_delay = opts.batch_delay or 10,
           max_lines = opts.max_lines or 100000,
         }
-        local existing_worktree = M.worktrees[ctx.worktree_root]
         local base = base_lookup and base_lookup[worktree_root]
 
         -- If we haven't scanned this before, looking for untracked files will take the longest in most repos.
         -- It's more responsive to just run the status first without untracked/ignored files, and then get those parts
         -- later.
-        local status_existed = existing_worktree and existing_worktree.status
+        local status_existed = owner.status
         local first_cmd = make_git_status_cmd(git_status_porcelain_version, worktree_root, {
           untracked_files = status_existed and "normal" or "no",
           paths = ctx.paths,
@@ -419,6 +425,7 @@ M.status_async = function(path, base_lookup, opts, callback)
 
         git_status_job(first_cmd, ctx, function(fast_status)
           if not fast_status then
+            callback(nil)
             return
           end
 
@@ -429,6 +436,9 @@ M.status_async = function(path, base_lookup, opts, callback)
 
           if base then
             git_diff.name_status_job(worktree_root, base, false, ctx, function(ok, status)
+              if M.worktrees[worktree_root] ~= owner then
+                return
+              end
               if ok then
                 change_worktree_git_status(worktree_root, ctx.git_status, base, status)
               end
@@ -439,6 +449,9 @@ M.status_async = function(path, base_lookup, opts, callback)
           end
 
           if status_existed then
+            if not base then
+              callback(worktree_root)
+            end
             return
           end
 
@@ -446,6 +459,10 @@ M.status_async = function(path, base_lookup, opts, callback)
           git_ls_files.ignored_job(ctx, function(ignored_paths, err)
             if not ignored_paths then
               log.error(err)
+              return
+            end
+            if M.worktrees[worktree_root] ~= owner then
+              return
             end
             for _, ignored_path in ipairs(ignored_paths) do
               ctx.git_status[ignored_path] = "!"
@@ -495,7 +512,10 @@ M.status_async = function(path, base_lookup, opts, callback)
               })
               git_status_job(full_cmd, ctx, function(full_status, err)
                 if not full_status then
-                  log.error(err)
+                  if err then
+                    log.error(err)
+                  end
+                  callback(nil)
                   return
                 end
                 change_worktree_git_status(worktree_root, full_status, nil, nil, {
@@ -552,24 +572,24 @@ local find_worktree_info_slow = function(path, callback)
   for _, arg in ipairs({
     "--absolute-git-dir",
     "--show-toplevel",
-    "--show-superproject_worktree_root",
+    "--show-superproject-working-tree",
   }) do
     local args = { unpack(base_args) }
     args[#args + 1] = arg
     argument_lists[#argument_lists + 1] = args
   end
 
-  local git_dir = vim.fn.system(git_cmd.with_args(argument_lists[1]))
-  local worktree_root = vim.fn.system(git_cmd.with_args(argument_lists[2]))
-  local superproject_worktree_root = vim.fn.system(git_cmd.with_args(argument_lists[3]))
-  local paths = { worktree_root, git_dir, superproject_worktree_root }
-  for i, p in ipairs(paths) do
-    if #p == 0 or vim.startswith(p, "fatal:") then
-      paths[i] = nil
-    elseif utils.is_windows then
-      paths[i] = utils.windowize_path(p)
+  local function read_path(args)
+    local output = vim.fn.system(git_cmd.with_args(args))
+    if vim.v.shell_error ~= 0 or output == "" then
+      return nil
     end
+    -- Strip the Git separator only. The actual path may also end in a newline.
+    local value = output:gsub("\n$", "")
+    return utils.is_windows and utils.windowize_path(value) or value
   end
+  local paths =
+    { read_path(argument_lists[2]), read_path(argument_lists[1]), read_path(argument_lists[3]) }
   if type(callback) == "function" then
     vim.schedule(function()
       callback(paths[1], paths[2], paths[3])

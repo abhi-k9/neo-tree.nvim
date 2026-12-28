@@ -119,6 +119,70 @@ describe("git status with a baseline", function()
     assert.are.equal("?", detailed[source])
   end)
 
+  it("drops a removed worktree and reparses identical status after restoration", function()
+    u.fs.write_file(tracked_file, { "changed" })
+    local before = git.status(repo)
+    assert.is_truthy(before[tracked_file])
+    local metadata = utils.path_join(repo, ".git")
+    local hidden = utils.path_join(repo, "saved-git")
+    assert(uv.fs_rename(metadata, hidden))
+    git.status(repo)
+    assert.is_nil(git.worktrees[repo])
+    assert.is_nil(git.find_existing_status_code(tracked_file))
+    assert(uv.fs_rename(hidden, metadata))
+    local restored = git.status(repo)
+    assert.are.same(before, restored)
+  end)
+
+  it("does not reuse file-only status when directory markers are requested", function()
+    local parent = utils.path_join(repo, "dir")
+    u.fs.write_file(utils.path_join(parent, "added.txt"))
+    git_cmd(repo, "add", "dir")
+    local files = git.status(repo, nil, true)
+    assert.is_nil(files[parent])
+    local tree = git.status(repo, nil, false)
+    assert.is_truthy(tree[parent])
+  end)
+
+  it("completes a cached asynchronous refresh without a baseline", function()
+    u.fs.write_file(tracked_file, { "changed" })
+    git.status(repo)
+    local completed
+    git.status_async(repo, nil, {}, function(root)
+      completed = root
+    end)
+    assert(vim.wait(3000, function()
+      return completed == repo
+    end))
+    assert.is_truthy(git.find_existing_status_code(tracked_file))
+  end)
+
+  it("preserves uncommitted changes on a cached asynchronous baseline diff", function()
+    u.fs.write_file(tracked_file, { "changed" })
+    local original = git.status(repo)
+    local completed
+    git.status_async(repo, { [repo] = base }, {}, function(root)
+      completed = root
+    end)
+    assert(vim.wait(3000, function()
+      return completed == repo
+    end))
+    assert.are.same(original, git.worktrees[repo].status)
+    assert.are.equal("M.", git.worktrees[repo].status_diff[base][tracked_file])
+  end)
+
+  if not utils.is_windows then
+    it("preserves embedded and trailing newlines in worktree paths", function()
+      local child = utils.path_join(repo, "inside\nrepo\n")
+      u.fs.create_dir(child)
+      git_cmd(child, "init", "--quiet")
+      local root, metadata, superproject = git.find_worktree_info(child)
+      assert.are.equal(child, root)
+      assert.are.equal(utils.path_join(child, ".git"), metadata)
+      assert.is_nil(superproject)
+    end)
+  end
+
   it("returns committed changes on repeated requests with unchanged git status", function()
     local bases = { [repo] = base }
     local expected_diff = { [tracked_file] = "M." }
