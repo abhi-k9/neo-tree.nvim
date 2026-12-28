@@ -1,4 +1,5 @@
 ---@class neotree.clipboard.Backend
+---@field dispose? fun(self: neotree.clipboard.Backend) Release resources on reconfiguration.
 local Backend = {}
 
 ---A backend saves and loads clipboards to and from states.

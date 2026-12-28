@@ -1,15 +1,11 @@
----A backend for the clipboard that uses a file in stdpath('state')/neo-tree.nvim/clipboards/ .. self.filename
----to sync the clipboard between everything.
+---Sync each source through a JSON file shared by Neovim instances.
 local Backend = require("neo-tree.clipboard.sync.base")
 local log = require("neo-tree.log").new("clipboard")
-local validate = require("neo-tree.health.typecheck").validate
 local uv = vim.uv or vim.loop
 local utils = require("neo-tree.utils")
 
 ---@class neotree.clipboard.FileBackend.Opts
----@field source string
----@field dir string
----@field filename string
+---@field dir? string
 
 local clipboard_states_dir = vim.fn.stdpath("state") .. "/neo-tree.nvim/clipboards"
 
@@ -18,216 +14,203 @@ local clipboard_states_dir = vim.fn.stdpath("state") .. "/neo-tree.nvim/clipboar
 ---@field contents neotree.clipboard.Contents
 
 ---@class neotree.clipboard.FileBackend : neotree.clipboard.Backend
----@field paths table<string, string?>
 ---@field dir string
----@field handles table<string, uv.uv_handle_t>
----@field cached_contents neotree.clipboard.Contents
----@field last_stat_seen uv.fs_stat.result?
----@field saving boolean
+---@field handles table<string, uv.uv_fs_event_t?>
+---@field stats table<string, uv.fs_stat.result?>
 local UniversalBackend = Backend:new()
 
----@param filename string
----@return boolean? stat
----@return string? err
-local function file_touch(filename, mkdir)
-  local dir = vim.fn.fnamemodify(filename, ":h")
-  local mkdir_ok = vim.fn.mkdir(dir, "p")
-  if mkdir_ok == 0 then
-    return nil, "couldn't make dir " .. dir
-  end
-
-  local file, file_err = io.open(filename, "w")
-  if not file then
-    return nil, file_err
-  end
-
-  file:flush()
-  file:close()
-  return true
-end
-
 ---@param opts neotree.clipboard.FileBackend.Opts?
----@return neotree.clipboard.FileBackend?
+---@return neotree.clipboard.FileBackend
 function UniversalBackend:new(opts)
-  local backend = {}
-  setmetatable(backend, self)
   self.__index = self
+  return setmetatable({
+    dir = opts and opts.dir or clipboard_states_dir,
+    handles = {},
+    stats = {},
+  }, self)
+end
 
-  -- setup the clipboard file
-  opts = opts or {}
-  self.handles = {}
+function UniversalBackend:get_filename(state)
+  return utils.path_join(self.dir, state.name .. ".json")
+end
 
-  backend.dir = opts.dir or clipboard_states_dir
-  return backend
+function UniversalBackend:dispose()
+  for filename, handle in pairs(self.handles) do
+    self.handles[filename] = nil
+    if not handle:is_closing() then
+      handle:close()
+    end
+  end
+end
+
+local function same_file(a, b)
+  return a
+    and b
+    and a.dev == b.dev
+    and a.ino == b.ino
+    and a.size == b.size
+    and a.mtime.sec == b.mtime.sec
+    and a.mtime.nsec == b.mtime.nsec
 end
 
 ---@param filename string
----@return uv.uv_fs_event_t? started true if working
 function UniversalBackend:_watch_file(filename)
-  local event_handle = uv.new_fs_event()
-  if not event_handle then
+  local handle = uv.new_fs_event()
+  if not handle then
     log.warn("Could not watch shared clipboard on file events")
-    return nil
+    return
   end
 
-  local start_success = event_handle:start(filename, {}, function(err)
+  -- A successful save replaces the inode. Watch its parent so the second
+  -- and subsequent saves from another editor are visible as well.
+  local started, start_err = handle:start(self.dir, {}, function(err)
+    if self.handles[filename] ~= handle then
+      return
+    end
     if err then
-      log.error("File handle error:", err, ", syncing will be disabled")
-      event_handle:close()
-      return
-    end
-
-    local stat = uv.fs_stat(filename)
-    if not stat then
-      log.warn("Clipboard file", filename, "was replaced or deleted")
       self.handles[filename] = nil
-      event_handle:close()
+      handle:close()
+      log.error("Clipboard watcher stopped:", err)
       return
     end
 
-    local last_write_from_here = self.saving
-      or (self.last_stat_seen and stat.mtime.nsec == self.last_stat_seen.mtime.nsec)
-    self.last_stat_seen = stat
-    if last_write_from_here then
+    local stat = uv.fs_lstat(filename)
+    if not stat or stat.type ~= "file" or same_file(stat, self.stats[filename]) then
       return
     end
-
+    self.stats[filename] = stat
     require("neo-tree.clipboard").update_states()
   end)
-  log.debug("Watching", filename)
-  local handle = start_success and event_handle
+  if not started then
+    handle:close()
+    log.warn("Could not watch shared clipboard:", start_err)
+    return
+  end
   self.handles[filename] = handle
-  return handle
 end
 
-do
-  local cache = {}
-  function UniversalBackend:get_filename(state)
-    local cached = cache[state.name]
-    if cached then
-      return cached
-    end
-
-    local fname = utils.path_join(self.dir, state.name .. ".json")
-    cache[state.name] = fname
-    return fname
+-- The filename is a single source name below the configured state directory.
+local function prepare(backend, state)
+  if state.name:find("[/\\%z]") then
+    return nil, "Invalid clipboard source name"
   end
+  local ok, made = pcall(vim.fn.mkdir, backend.dir, "p", 448)
+  if not ok or made == 0 then
+    return nil, "Could not prepare clipboard directory: " .. backend.dir
+  end
+  local filename = backend:get_filename(state)
+  local stat, stat_err, code = uv.fs_lstat(filename)
+  if not stat and code ~= "ENOENT" then
+    return nil, stat_err
+  end
+  if stat and stat.type ~= "file" then
+    return nil, "Expected a regular clipboard file: " .. filename
+  end
+  return filename, nil, stat
 end
 
 function UniversalBackend:save(state)
-  ---@type neotree.clipboard.FileBackend.FileFormat
-  local wrapped = {
-    state_name = assert(state.name),
-    contents = state.clipboard,
-  }
-  local filename = self:get_filename(state)
-
-  if not uv.fs_stat(filename) then
-    local touch_ok, err = file_touch(filename)
-    if not touch_ok then
-      return false, "Couldn't write to " .. filename .. ":" .. err
-    end
+  local filename, err = prepare(self, state)
+  if not filename then
+    return false, err
+  end
+  local ok, str = pcall(vim.json.encode, { state_name = state.name, contents = state.clipboard })
+  if not ok then
+    return false, "Couldn't encode clipboard into json: " .. str
   end
 
-  local encode_ok, str = pcall(vim.json.encode, wrapped)
-  if not encode_ok then
-    local encode_err = str
-    return false, "Couldn't encode clipboard into json: " .. encode_err
+  local fd, temp = uv.fs_mkstemp(filename .. ".XXXXXX")
+  if not fd then
+    return false, temp
   end
-
-  local file, open_err = io.open(filename, "w")
-  if not file then
-    return false, "Couldn't open " .. filename .. ": " .. open_err
+  local written, write_err = uv.fs_write(fd, str, 0)
+  local stat = uv.fs_fstat(fd)
+  local closed, close_err = uv.fs_close(fd)
+  if written ~= #str or not closed then
+    uv.fs_unlink(temp)
+    return false, write_err or close_err or "Incomplete clipboard write"
   end
-
-  self.saving = true
-  local _, write_err = file:write(str)
-  file:flush()
-  if write_err then
-    self.saving = false
-    return false, "Couldn't write to " .. filename .. ": " .. write_err
+  local published, rename_err = uv.fs_rename(temp, filename)
+  if not published then
+    uv.fs_unlink(temp)
+    return false, rename_err
   end
-
-  self.last_stat_seen = log.assert(uv.fs_stat(filename))
-  self.last_clipboard_saved = state.clipboard
-  self.saving = false
+  self.stats[filename] = stat
   return true
 end
 
----@param wrapped_clipboard neotree.clipboard.FileBackend.FileFormat
-local validate_clipboard_from_file = function(wrapped_clipboard)
-  return validate("clipboard_from_file", wrapped_clipboard, function(c)
-    validate("contents", c.contents, "table")
-    validate("state_name", c.state_name, "string")
-  end, false, "Clipboard from file could not be validated", function() end)
+local function valid_clipboard(saved, source)
+  if type(saved) ~= "table" or saved.state_name ~= source or type(saved.contents) ~= "table" then
+    return false
+  end
+  for id, item in pairs(saved.contents) do
+    if type(item) ~= "table" or (item.action ~= "copy" and item.action ~= "cut") then
+      return false
+    end
+    local node = item.node
+    if
+      type(node) ~= "table"
+      or node.id ~= id
+      or type(node.name) ~= "string"
+      or (node.path ~= nil and type(node.path) ~= "string")
+    then
+      return false
+    end
+  end
+  return true
 end
 
 function UniversalBackend:load(state)
-  local filename = self:get_filename(state)
-  local stat = uv.fs_stat(filename)
-  if stat and self.last_stat_seen then
-    if stat.mtime == self.last_stat_seen.mtime then
-      log.debug("Using cached clipboard from", stat.mtime)
-      return self.last_clipboard_saved
-    end
+  local filename, err, stat = prepare(self, state)
+  if not filename then
+    return nil, err
   end
-  self.last_stat_seen = stat
-
-  if not stat then
-    local file_ok, touch_err = file_touch(filename)
-    if not file_ok then
-      return nil, touch_err
-    end
-  end
-
-  local handle = self.handles[filename]
-  if not handle then
+  if not self.handles[filename] then
     self:_watch_file(filename)
-  elseif not handle:is_active() then
-    log.debug("Handle for", filename, "is dead")
   end
-
-  local file, err = io.open(filename, "r")
+  if not stat then
+    -- A peer may have published while the watcher was starting.
+    stat = uv.fs_lstat(filename)
+    if not stat or stat.type ~= "file" then
+      return nil
+    end
+  end
+  local file, open_err = io.open(filename, "r")
   if not file then
-    return nil, filename .. " could not be opened: " .. err
+    return nil, filename .. " could not be opened: " .. open_err
   end
-
-  ---@type string
-  local content = file:read("*a")
+  local content, read_err = file:read("*a")
   file:close()
-  content = vim.trim(content)
-  if content == "" then
-    -- not populated yet, just do nothing
+  if not content then
+    return nil, read_err
+  end
+  self.stats[filename] = stat
+  if vim.trim(content) == "" then
     return nil
   end
-  ---@type boolean, neotree.clipboard.FileBackend.FileFormat|any
-  local is_success, saved_clipboard = pcall(vim.json.decode, content)
-  if not is_success or not validate_clipboard_from_file(saved_clipboard) then
-    log.debug("Clipboard file", filename, "looks to be invalid", saved_clipboard)
-    if
-      require("neo-tree.ui.inputs").confirm(
-        "Neo-tree universal clipboard file for "
-          .. state.name
-          .. " seems invalid, clear out clipboard?"
-      )
-    then
-      local success, delete_err = os.remove(filename)
-      if not success then
-        log.error(delete_err)
-      end
 
-      -- clear out current state clipboard
-      state.clipboard = {}
-      local ok, save_err = self:save(state)
-      if ok == false then
-        log.error(save_err)
-      end
-      return {}
-    end
-    return nil, "Could not parse a valid clipboard from clipboard file"
+  local decoded, saved = pcall(vim.json.decode, content)
+  if decoded and valid_clipboard(saved, state.name) then
+    return saved.contents
   end
-
-  return saved_clipboard.contents
+  if
+    require("neo-tree.ui.inputs").confirm(
+      "Neo-tree universal clipboard file for "
+        .. state.name
+        .. " seems invalid, clear out clipboard?"
+    )
+  then
+    -- Another editor may have repaired it while the confirmation was open.
+    if not same_file(stat, uv.fs_lstat(filename)) then
+      return nil, "Clipboard changed while awaiting confirmation"
+    end
+    local ok, save_err = self:save({ name = state.name, clipboard = {} })
+    if not ok then
+      return nil, save_err
+    end
+    return {}
+  end
+  return nil, "Could not parse a valid clipboard from clipboard file"
 end
 
 return UniversalBackend

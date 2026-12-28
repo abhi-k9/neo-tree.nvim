@@ -2221,7 +2221,11 @@ Neo-tree's clipboard can be synced globally (across all Neo-trees within the
 same Neovim instance) or universally (across all Neo-trees on a computer). The
 default is to not sync at all. To change this option, change the
 `clipboard.sync` option (options are `"none"|"global"|"universal"`). The
-universal sync option will also persist your clipboards.
+universal sync option persists each source under
+`stdpath("state")/neo-tree.nvim/clipboards/`. A save replaces the JSON file
+only after a complete write. Overlapping saves use the last successful
+replacement. If Neo-tree offers to clear invalid data, decline to keep the
+file for inspection. The clipboard files must be regular files.
 
 >lua
     require('neo-tree').setup({

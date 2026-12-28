@@ -65,6 +65,9 @@ M.setup = function(opts)
     log.error("invalid clipboard sync method, disabling sync")
     selected_backend = builtins.none()
   end
+  if M.current_backend and M.current_backend.dispose then
+    M.current_backend:dispose()
+  end
   M.current_backend = log.assert(selected_backend:new())
   events.subscribe({
     event = events.STATE_CREATED,
