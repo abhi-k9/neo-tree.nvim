@@ -1576,7 +1576,7 @@ local brace_expand_contents = function(s)
   ---@return string[]: generated string list
   ---@private
   local function resolve_sequence(from, to, step, func)
-    local f, t = tonumber(from), tonumber(to)
+    local f, t = assert(tonumber(from)), assert(tonumber(to))
     -- Bash treats zero like an omitted step. Beyond the safe integer range
     -- adding one to a Lua number can also leave a numeric for loop stuck.
     local stride = math.max(1, math.abs(tonumber(step) or 1))
