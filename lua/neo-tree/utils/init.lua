@@ -810,7 +810,7 @@ end
 ---@return string? err
 M.force_new_split2 = function(current_position, bufnr)
   local result, err
-  ---@type vim.api.keyset.cmd.mods
+  ---@type { vertical: boolean, split?: "belowright"|"aboveleft" }
   local mods = { vertical = not vim.tbl_contains({ "top", "bottom" }, current_position) }
 
   -- split away from neo-tree
@@ -1550,15 +1550,6 @@ local brace_expand_split = function(s, separator)
   return s, nil
 end
 
----@param tbl table
-local function flatten(tbl)
-  if vim.iter then
-    return vim.iter(tbl):flatten():totable()
-  end
-
-  ---@diagnostic disable-next-line: deprecated
-  return vim.tbl_flatten(tbl)
-end
 ---Perform brace expansion on a string and return the sequence of the results
 ---@param s string?: input string which is inside braces, if nil return { "" }
 ---@return string[] | nil: list of strings each representing the individual expanded strings
@@ -1648,7 +1639,7 @@ local brace_expand_contents = function(s)
   if #items == 1 then -- Only one expansion found. Abort.
     return nil
   end
-  return flatten(items)
+  return items
 end
 
 ---brace_expand:

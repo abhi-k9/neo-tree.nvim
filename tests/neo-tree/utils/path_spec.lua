@@ -4,6 +4,13 @@ local test_utils = require("tests.utils")
 local uv = vim.uv or vim.loop
 
 describe("utils path functions", function()
+  it("expands comma choices, empty suffixes and ranges in order", function()
+    assert.are.same(
+      { "a1", "a1.bak", "a2", "a2.bak", "b1", "b1.bak", "b2", "b2.bak" },
+      utils.brace_expand("{a,b}{1..2}{,.bak}")
+    )
+  end)
+
   describe("is_subpath", function()
     local common_tests = function()
       -- Relative paths

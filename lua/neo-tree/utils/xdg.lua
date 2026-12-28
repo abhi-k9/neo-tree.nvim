@@ -7,7 +7,7 @@ local M = {} -- Our module table
 ---@return string xdg_path
 local function get_xdg_path(env_var_name, default_suffix)
   local path = vim.env[env_var_name]
-  if utils.truthy(path) then
+  if path and path ~= "" then
     return path
   else
     local home = vim.env.HOME
