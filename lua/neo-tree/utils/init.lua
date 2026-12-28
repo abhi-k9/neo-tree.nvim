@@ -1550,6 +1550,14 @@ local brace_expand_split = function(s, separator)
   return s, nil
 end
 
+-- The add actions create every result. Reject the whole request before
+-- returning any destinations if a range or a product grows too large.
+local max_expansions = 10000
+local function expansion_error()
+  log.error("Brace expansion exceeds 10000 paths or the supported range")
+  return {}
+end
+
 ---Perform brace expansion on a string and return the sequence of the results
 ---@param s string?: input string which is inside braces, if nil return { "" }
 ---@return string[] | nil: list of strings each representing the individual expanded strings
@@ -1569,7 +1577,16 @@ local brace_expand_contents = function(s)
   ---@private
   local function resolve_sequence(from, to, step, func)
     local f, t = tonumber(from), tonumber(to)
-    local st = (t < f and -1 or 1) * math.abs(tonumber(step) or 1) -- reverse (negative) step if t < f
+    -- Bash treats zero like an omitted step. Beyond the safe integer range
+    -- adding one to a Lua number can also leave a numeric for loop stuck.
+    local stride = math.max(1, math.abs(tonumber(step) or 1))
+    if math.max(math.abs(f), math.abs(t), stride) >= 2 ^ 53 then
+      return expansion_error()
+    end
+    if math.abs(t - f) / stride >= max_expansions then
+      return expansion_error()
+    end
+    local st = t < f and -stride or stride
     ---@type string[]
     local items = {}
     for i = f, t, st do
@@ -1601,7 +1618,11 @@ local brace_expand_contents = function(s)
     -- Pad strings in the presence of a leading zero
     local pattern = "^-?0%d"
     if from:match(pattern) or to:match(pattern) then
-      format = "%0" .. math.max(#from, #to) .. "d"
+      local width = math.max(#from, #to)
+      if width > 99 then -- Lua format widths allow at most two digits.
+        return expansion_error()
+      end
+      format = "%0" .. width .. "d"
     end
     return resolve_sequence(from, to, step, function(i)
       return string.format(format, i)
@@ -1634,6 +1655,9 @@ local brace_expand_contents = function(s)
   local items, tmp_s = {}, nil
   tmp_s = s
   while tmp_s ~= nil do
+    if #items == max_expansions then
+      return expansion_error()
+    end
     items[#items + 1], tmp_s = brace_expand_split(tmp_s, ",")
   end
   if #items == 1 then -- Only one expansion found. Abort.
@@ -1642,17 +1666,13 @@ local brace_expand_contents = function(s)
   return items
 end
 
----brace_expand:
--- Perform a BASH style brace expansion to generate arbitrary strings.
--- Especially useful for specifying structured file / dir names.
--- USAGE:
---   - `require("neo-tree.utils").brace_expand("x{a..e..2}")` -> `{ "xa", "xc", "xe" }`
---   - `require("neo-tree.utils").brace_expand("file.txt{,.bak}")` -> `{ "file.txt", "file.txt.bak" }`
---   - `require("neo-tree.utils").brace_expand("./{a,b}/{00..02}.lua")` -> `{ "./a/00.lua", "./a/01.lua", "./a/02.lua", "./b/00.lua", "./b/01.lua", "./b/02.lua" }`
--- More examples for BASH style brace expansion can be found here: https://facelessuser.github.io/bracex/
----@param s string: input string. e.g. {a..e..2} -> {a,c,e}, {00..05..2} -> {00,03,05}
----@return string[]: result of expansion, array with at least one string (one means it failed to expand and the raw string is returned)
-M.brace_expand = function(s)
+---@param s string
+---@param depth integer
+---@return string[]
+local function expand_braces(s, depth)
+  if depth > 128 then
+    return expansion_error()
+  end
   local preamble, postamble = brace_expand_split(s, "{")
   if postamble == nil then
     return { s }
@@ -1673,15 +1693,47 @@ M.brace_expand = function(s)
     contents = brace_expand_contents(expr)
   end
 
-  -- Concat everything. Pass postscript recursively.
+  if #contents == 0 then
+    return {}
+  end
+  local suffixes = expand_braces(postscript, depth + 1)
+  if #suffixes == 0 then
+    return {}
+  end
   ---@type string[]
   local result = {}
   for _, item in ipairs(contents) do
-    for _, suffix in ipairs(M.brace_expand(postscript)) do
-      result[#result + 1] = table.concat({ preamble, item, suffix })
+    local choices = { item }
+    if item ~= "{}" and item:find("{", 1, true) then
+      choices = expand_braces(item, depth + 1)
+      if #choices == 0 then
+        return {}
+      end
+    end
+    if #result + #choices * #suffixes > max_expansions then
+      return expansion_error()
+    end
+    for _, choice in ipairs(choices) do
+      for _, suffix in ipairs(suffixes) do
+        result[#result + 1] = table.concat({ preamble, choice, suffix })
+      end
     end
   end
   return result
+end
+
+---brace_expand:
+-- Perform a BASH style brace expansion to generate arbitrary strings.
+-- Especially useful for specifying structured file / dir names.
+-- USAGE:
+--   - `require("neo-tree.utils").brace_expand("x{a..e..2}")` -> `{ "xa", "xc", "xe" }`
+--   - `require("neo-tree.utils").brace_expand("file.txt{,.bak}")` -> `{ "file.txt", "file.txt.bak" }`
+--   - `require("neo-tree.utils").brace_expand("./{a,b}/{00..02}.lua")` -> `{ "./a/00.lua", "./a/01.lua", "./a/02.lua", "./b/00.lua", "./b/01.lua", "./b/02.lua" }`
+-- More examples for BASH style brace expansion can be found here: https://facelessuser.github.io/bracex/
+---@param s string: input string. e.g. {a..e..2} -> {a,c,e}, {00..05..2} -> {00,03,05}
+---@return string[]: literal or expanded paths, empty on exceeding the expansion limits
+M.brace_expand = function(s)
+  return expand_braces(s, 0)
 end
 
 ---Indexes a table that uses paths as keys. Case-insensitive logic is used when

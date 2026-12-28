@@ -326,10 +326,14 @@ a    = add:                  Create a new file OR directory. Add a `/` to the
                              `"absolute"`: is the full path to the targeted
                                          directory.
 
-                             The file path also supports BASH style brace
-                             expansion. sequence style ("{00..05..2}") as well
-                             as nested braces. Here are some examples how this
-                             expansion works.
+                             The suggested parent directory stays literal.
+                             Paths support Bash-style brace expansion, including
+                             nested choices and sequences. A zero step means one.
+                             Both add commands reject expansions above 10,000
+                             paths or 128 recursive levels before creating
+                             anything. Numeric ranges require safe integers
+                             (absolute value below 2^53) and at most 99 digits
+                             for zero padding.
 
                              "x{a..e..2}"           : "xa", "xc", "xe"
                              "file.txt{,.bak}"      : "file.txt", "file.txt.bak"

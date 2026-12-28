@@ -154,6 +154,26 @@ describe("Filesystem creation", function()
     assert.is_false(added)
   end)
 
+  it("keeps the suggested parent literal when expanding new files and directories", function()
+    local parent = utils.path_join(root, "src{a,b}")
+    assert(uv.fs_mkdir(parent, 448))
+    inputs.input = function(_, default, submit)
+      submit(default .. "child{1,2}")
+    end
+    fs_actions.create_node(parent, function() end, root)
+    for _, name in ipairs({ "child1", "child2" }) do
+      assert.are.equal("file", uv.fs_stat(utils.path_join(parent, name)).type)
+    end
+    inputs.input = function(_, default, submit)
+      submit(default .. "dir")
+    end
+    fs_actions.create_directory(parent, function() end, root)
+    assert.are.equal("directory", uv.fs_stat(utils.path_join(parent, "dir")).type)
+    assert.is_nil(uv.fs_stat(utils.path_join(root, "srca")))
+    assert.is_nil(uv.fs_stat(utils.path_join(root, "srcb")))
+    vim.wait(10)
+  end)
+
   it("reports a successfully created file", function()
     local added
     fs_actions.create_node(root, function(path)

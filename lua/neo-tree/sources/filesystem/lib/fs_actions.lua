@@ -475,30 +475,44 @@ local function make_directory(destination)
   return created
 end
 
+local function creation_base(in_directory, input_root)
+  if type(input_root) ~= "string" then
+    return vim.fn.fnamemodify(in_directory .. utils.path_separator, ":~")
+  elseif in_directory == input_root then
+    return ""
+  elseif #input_root > 0 then
+    return in_directory:sub(#input_root + 2) .. utils.path_separator
+  end
+  return in_directory .. utils.path_separator
+end
+
+-- The suggested directory already exists and can itself contain braces.
+-- Expand only the new suffix unless the user replaced the suggestion.
+local function expand_destinations(input, base)
+  local prefix = escape_filename(base)
+  if prefix == "" or not vim.startswith(input, prefix) then
+    return utils.brace_expand(input)
+  end
+  local paths = utils.brace_expand(input:sub(#prefix + 1))
+  for i, path in ipairs(paths) do
+    paths[i] = prefix .. path
+  end
+  return paths
+end
+
 --- Create a new directory
 ---@param in_directory string
 ---@param callback fun(destination: string)
 ---@param input_root string
 M.create_directory = function(in_directory, callback, input_root)
-  local base
-  if type(input_root) == "string" then
-    if in_directory == input_root then
-      base = ""
-    elseif #input_root > 0 then
-      base = in_directory:sub(#input_root + 2) .. utils.path_separator
-    else
-      base = in_directory .. utils.path_separator
-    end
-  else
-    base = vim.fn.fnamemodify(in_directory .. utils.path_separator, ":~")
-  end
+  local base = creation_base(in_directory, input_root)
 
   inputs.input("Enter name for new directory:", escape_filename(base), function(destinations)
     if not destinations then
       return
     end
 
-    for _, destination in ipairs(utils.brace_expand(destinations)) do
+    for _, destination in ipairs(expand_destinations(destinations, base)) do
       destination = destination and unescape_filename(destination)
       if not destination or destination == base then
         return
@@ -540,18 +554,7 @@ end
 ---@param callback fun(destination: string)
 ---@param input_root string the root of the input
 M.create_node = function(in_directory, callback, input_root)
-  local base
-  if type(input_root) == "string" then
-    if in_directory == input_root then
-      base = ""
-    elseif #input_root > 0 then
-      base = in_directory:sub(#input_root + 2) .. utils.path_separator
-    else
-      base = in_directory .. utils.path_separator
-    end
-  else
-    base = vim.fn.fnamemodify(in_directory .. utils.path_separator, ":~")
-  end
+  local base = creation_base(in_directory, input_root)
 
   local dir_ending = '"/"'
   if utils.path_separator ~= "/" then
@@ -563,7 +566,7 @@ M.create_node = function(in_directory, callback, input_root)
       return
     end
 
-    for _, destination in ipairs(utils.brace_expand(destinations)) do
+    for _, destination in ipairs(expand_destinations(destinations, base)) do
       destination = destination and unescape_filename(destination)
       if not destination or destination == base then
         return

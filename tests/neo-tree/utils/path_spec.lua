@@ -11,6 +11,26 @@ describe("utils path functions", function()
     )
   end)
 
+  it("uses unit steps for zero strides in either direction", function()
+    assert.are.same({ "03", "02", "01" }, utils.brace_expand("{03..01..0}"))
+    assert.are.same({ "a", "b", "c" }, utils.brace_expand("{a..c..-0}"))
+    assert.are.same({ "1", "3", "5" }, utils.brace_expand("{1..5..-2}"))
+  end)
+
+  it("expands nested choices in order and preserves empty braces", function()
+    assert.are.same({ "xa", "xb", "xc", "x{}" }, utils.brace_expand("x{a,{b,c},{}}"))
+    assert.are.same({ "name{literal}" }, utils.brace_expand("name{literal}"))
+  end)
+
+  it("rejects unsafe ranges and oversized products without returning partial paths", function()
+    assert.are.same({}, utils.brace_expand("{9007199254740992..9007199254740994}"))
+    assert.are.same({}, utils.brace_expand("x{1..10001}"))
+    assert.are.same({}, utils.brace_expand("{a,b}{1..5001}"))
+    assert.are.same({}, utils.brace_expand("x{a,{1..10001}}"))
+    assert.are.same({}, utils.brace_expand("{" .. string.rep("0", 100) .. "..1}"))
+    assert.are.equal(10000, #utils.brace_expand("{1..100}{1..100}"))
+  end)
+
   describe("is_subpath", function()
     local common_tests = function()
       -- Relative paths
