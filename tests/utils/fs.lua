@@ -78,7 +78,7 @@ function fs.init_test(fs_tree)
   local function setup()
     fs.remove_dir(fs_tree.abspath, true)
     fs.create_fs_tree(fs_tree)
-    vim.cmd("tcd " .. fs_tree.abspath)
+    vim.cmd("tcd " .. vim.fn.fnameescape(fs_tree.abspath))
   end
 
   local function teardown()

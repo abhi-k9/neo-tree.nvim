@@ -49,3 +49,23 @@ describe("sources.navigate(...: #<nparams>)", function()
     end)
   end
 end)
+
+describe("buffers cwd binding", function()
+  it("treats a directory containing Ex metacharacters as a literal path", function()
+    local utils = require("neo-tree.utils")
+    local items = require("neo-tree.sources.buffers.lib.items")
+    local buffers = require("neo-tree.sources.buffers")
+    local root = vim.fn.tempname() .. " #[two]%"
+    vim.fn.mkdir(root, "p")
+    local original = items.get_opened_buffers
+    items.get_opened_buffers = function() end
+    vim.cmd("tabnew")
+    local ok, err = pcall(buffers.navigate, { bind_to_cwd = true }, root)
+    local cwd = vim.fn.getcwd()
+    vim.cmd("tabclose")
+    items.get_opened_buffers = original
+    vim.fn.delete(root, "d")
+    assert.is_true(ok, tostring(err))
+    assert.are.equal(utils.normalize_path(root), utils.normalize_path(cwd))
+  end)
+end)

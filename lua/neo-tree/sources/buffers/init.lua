@@ -104,7 +104,7 @@ M.navigate = function(state, path, path_to_reveal, callback, async)
   items.get_opened_buffers(state)
 
   if path_changed and state.bind_to_cwd then
-    vim.api.nvim_command("tcd " .. path)
+    vim.api.nvim_command("tcd " .. utils.escape_path_for_cmd(path))
   end
 
   if type(callback) == "function" then
