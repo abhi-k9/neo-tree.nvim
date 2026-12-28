@@ -38,6 +38,12 @@ after verifying the merged commit.
 - File creation must preserve a concurrent writer. The native Linux trash
   fallback reserves its metadata before moving the source. Exercise both
   collision and failed-write cases in a disposable data directory.
+- Keep suggested parent names literal when expanding braces. Check both
+  add commands against the limits in `:help neo-tree-file-actions`.
+- Keep Git status with its worktree and check parent markers after a cached
+  refresh. A closed symbol tree must ignore late server replies.
+- Universal clipboard saves replace a complete file. Watch the directory
+  so later replacements from another editor are still detected.
 
 ## Before updating the host pin
 
