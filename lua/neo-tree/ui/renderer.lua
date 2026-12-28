@@ -32,6 +32,10 @@ local tabid_to_tabnr = function(tabid)
   return vim.api.nvim_tabpage_is_valid(tabid) and vim.api.nvim_tabpage_get_number(tabid)
 end
 
+local function is_tree_buffer(buf)
+  return vim.bo[buf].buftype == "nofile" and vim.bo[buf].filetype == "neo-tree"
+end
+
 local cleaned_up = false
 ---Clean up invalid neotree buffers (e.g after a session restore)
 ---@param force boolean if true, force cleanup. Otherwise only cleanup once
@@ -41,11 +45,14 @@ M.clean_invalid_neotree_buffers = function(force)
   end
 
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    local bufname = vim.fn.bufname(buf)
-    local is_neotree_buffer = string.match(bufname, "neo%-tree [^ ]+ %[%d+]")
-    local is_valid_neotree, _ = pcall(vim.api.nvim_buf_get_var, buf, "neo_tree_source")
-    if is_neotree_buffer and not is_valid_neotree then
-      vim.api.nvim_buf_delete(buf, { force = true })
+    -- A name alone is not proof of ownership. It may be a user's file.
+    if
+      is_tree_buffer(buf)
+      and not vim.bo[buf].modified
+      and not vim.b[buf].neo_tree_source
+      and vim.fn.fnamemodify(vim.fn.bufname(buf), ":t"):match("^neo%-tree [^ ]+ %[%d+%]$")
+    then
+      vim.api.nvim_buf_delete(buf, { force = false })
     end
   end
   cleaned_up = true
@@ -1275,7 +1282,15 @@ local state_bufname = function(state)
 end
 local setup_buffer = function(state)
   local bufnr = assert(state.bufnr, "state needs a buffer")
-  vim.api.nvim_buf_set_name(bufnr, state_bufname(state))
+  -- A session or an unrelated file can already own the usual name.
+  -- Keep that buffer intact, including when NuiSplit supplies a fresh one.
+  local base = state_bufname(state)
+  local name, suffix = base, 0
+  while vim.fn.bufexists(name) == 1 do
+    suffix = suffix + 1
+    name = ("%s (%d)"):format(base, suffix)
+  end
+  vim.api.nvim_buf_set_name(bufnr, name)
   local bo = vim.bo[bufnr]
   for k, v in pairs(neo_tree_buffer_options) do
     bo[k] = v
@@ -1286,15 +1301,16 @@ end
 ---Tries to reuse a neo-tree buffer, or creates a new one.
 ---@param state neotree.State
 local assign_buffer = function(state)
-  local bufnr = vim.fn.bufnr(state_bufname(state))
-  if bufnr > 0 then
-    if vim.api.nvim_buf_is_loaded(bufnr) then
-      state.bufnr = bufnr
-      return
-    else
-      pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
-      bufnr = 0
-    end
+  local bufnr = state.bufnr or vim.fn.bufnr(state_bufname(state))
+  if
+    bufnr > 0
+    and vim.api.nvim_buf_is_loaded(bufnr)
+    and is_tree_buffer(bufnr)
+    and vim.b[bufnr].neo_tree_source == state.name
+    and vim.b[bufnr].neo_tree_tabid == state.tabid
+  then
+    state.bufnr = bufnr
+    return
   end
 
   bufnr = vim.api.nvim_create_buf(false, false)

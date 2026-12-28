@@ -28,6 +28,11 @@ after verifying the merged commit.
   by Oikantik Basu. Wait for a reveal decision and preserve displayed editor
   buffers during redirection. Recheck the window before a queued refresh
   starts a scan. A closed tree must stay closed.
+- Preserve loaded sibling branches when grouping a lazy directory
+  ([#2099](https://github.com/nvim-neo-tree/neo-tree.nvim/issues/2099)).
+  If a restored buffer owns the usual tree name, keep it intact
+  ([#1365](https://github.com/nvim-neo-tree/neo-tree.nvim/issues/1365)).
+  Do not infer ownership of a file from its name during cleanup.
 - Keep literal punctuation in full-path words with fd and find. Preserve
   the separate fuzzy sorter and the default basename glob mode.
 - File creation must preserve a concurrent writer. The native Linux trash

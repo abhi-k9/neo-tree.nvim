@@ -881,6 +881,12 @@ wish to remove a default mapping without overriding it with your own function,
 assign it the string "none". This will cause it to be skipped and allow any
 existing global mappings to work.
 
+After a session restore, another buffer may already have the usual tree name.
+Neo-tree keeps that buffer intact and adds a number to the new tree name.
+Set `auto_clean_after_session_restore = true` to clean up unmodified nofile
+tree buffers missing their source on SessionLoadPost. This is off by default.
+Ordinary files with tree-like names are left alone.
+
 NOTE: SOME OPTIONS ARE ONLY DOCUMENTED IN THE DEFAULT CONFIG! ~
 Run `:lua require("neo-tree").paste_default_config()` to dump the fully
 commented default config in your current file. Even if you don't want to use
