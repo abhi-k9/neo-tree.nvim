@@ -34,7 +34,13 @@ end
 ---Internal function to follow the cursor
 local follow_symbol = function()
   local state = get_state()
-  if state.lsp_bufnr ~= vim.api.nvim_get_current_buf() then
+  if
+    state.lsp_bufnr ~= vim.api.nvim_get_current_buf()
+    or not state.tree
+    or not state.lsp_winid
+    or not vim.api.nvim_win_is_valid(state.lsp_winid)
+    or not renderer.window_exists(state)
+  then
     return
   end
   local cursor = vim.api.nvim_win_get_cursor(state.lsp_winid)

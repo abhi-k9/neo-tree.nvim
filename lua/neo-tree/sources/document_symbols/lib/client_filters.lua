@@ -25,9 +25,9 @@ local filter_clients = function(filter_type, filter_fn, resp)
 
   local result = {}
   for client_id, client_resp in pairs(resp) do
-    local client_name = vim.lsp.get_client_by_id(client_id).name
-    if filter_fn(client_name) and client_resp.result ~= nil then
-      result[client_name] = client_resp.result
+    local client = vim.lsp.get_client_by_id(client_id)
+    if client and type(client_resp.result) == "table" and filter_fn(client.name) then
+      result[client.name] = client_resp.result
       if filter_type ~= "all" then
         break
       end

@@ -185,16 +185,32 @@ local on_lsp_resp = function(lsp_resp, state)
   renderer.show_nodes(items, state)
 end
 
----latter is deprecated in neovim v0.11
----@diagnostic disable-next-line: deprecated
-local get_clients = vim.lsp.get_clients or vim.lsp.get_active_clients
+-- Requests are independent across trees. A server can still deliver a
+-- cancelled response after the same tree has moved to another buffer.
+local requests = setmetatable({}, { __mode = "k" })
 
 ---@param state neotree.State
 ---@param callback function?
 M.render_symbols = function(state, callback)
   local bufnr = assert(state.lsp_bufnr, "document_symbols bufnr not set")
+  local previous = requests[state]
+  local request = {}
+  requests[state] = request
+  if previous and previous.cancel then
+    previous.cancel()
+  end
+  local win = state.winid
+  local function current()
+    return requests[state] == request
+      and not state.disposed
+      and state.lsp_bufnr == bufnr
+      and vim.api.nvim_buf_is_valid(bufnr)
+      and (not win or state.winid == win and renderer.window_exists(state))
+  end
 
   -- if no client found, terminate
+  ---@diagnostic disable-next-line: deprecated
+  local get_clients = vim.lsp.get_clients or vim.lsp.get_active_clients
   local client_found = false
   for _, client in pairs(get_clients({ bufnr = bufnr })) do
     if client.server_capabilities.documentSymbolProvider then
@@ -219,14 +235,22 @@ M.render_symbols = function(state, callback)
   end
 
   -- client found
-  vim.lsp.buf_request_all(
+  request.cancel = vim.lsp.buf_request_all(
     bufnr,
     "textDocument/documentSymbol",
     { textDocument = vim.lsp.util.make_text_document_params(bufnr) },
     function(resp)
+      request.cancel = nil
+      if not current() then
+        return
+      end
       on_lsp_resp(resp, state)
       if type(callback) == "function" then
-        vim.schedule(callback)
+        vim.schedule(function()
+          if current() then
+            callback()
+          end
+        end)
       end
     end
   )

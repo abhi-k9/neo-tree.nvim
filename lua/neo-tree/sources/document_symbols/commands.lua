@@ -32,7 +32,14 @@ end
 ---@param state table
 ---@param node NuiTree.Node|nil
 M.show_symbol = function(state, node)
-  if not state or not state.tree then
+  if
+    not state
+    or not state.tree
+    or not state.lsp_winid
+    or not vim.api.nvim_win_is_valid(state.lsp_winid)
+    or not state.lsp_bufnr
+    or not vim.api.nvim_buf_is_valid(state.lsp_bufnr)
+  then
     return
   end
   node = node or state.tree:get_node()
