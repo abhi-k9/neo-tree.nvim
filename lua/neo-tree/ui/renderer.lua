@@ -1658,6 +1658,33 @@ local function group_empty_dirs(node)
   end
 end
 
+-- NUI replaces the whole sibling level, detaching every descendant from its
+-- index. Loaded nodes only retain child IDs, so rebuild their branches first.
+---@param tree NuiTree
+---@param node NuiTree.Node
+---@return NuiTree.Node
+local function rebuild_branch(tree, node)
+  if not node:has_children() then
+    return node
+  end
+
+  local children = tree:get_nodes(node:get_id())
+  for i, child in ipairs(children) do
+    children[i] = rebuild_branch(tree, child)
+  end
+  local data = {}
+  for key, value in pairs(node) do
+    if type(key) == "string" and key:sub(1, 1) ~= "_" then
+      data[key] = value
+    end
+  end
+  local branch = NuiTree.Node(data, children)
+  if node:is_expanded() then
+    branch:expand()
+  end
+  return branch
+end
+
 ---Shows the given items as a tree.
 ---@param sourceItems table? The list of items to transform.
 ---@param state neotree.State The current state of the plugin.
@@ -1672,8 +1699,6 @@ M.show_nodes = function(sourceItems, state, parentId, callback)
   if state.tabid and vim.api.nvim_get_current_tabpage() ~= state.tabid then
     return
   end
-  --local id = string.format("show_nodes %s:%s [%s]", state.name, state.force_float, state.tabid)
-  --utils.debounce(id, function()
   if not sourceItems then
     return
   end
@@ -1716,23 +1741,18 @@ M.show_nodes = function(sourceItems, state, parentId, callback)
         -- this is a lazy load of a single sub folder
         group_empty_dirs(sourceItems)
         if #sourceItems == 1 and sourceItems[1].type == "directory" then
-          -- This folder needs to be grouped.
-          -- The goal is to just update the existing node in place.
-          -- To avoid digging into private internals of Nui, we will just export the entire level and replace
-          -- the one node. This keeps it in the right order, because nui doesn't have methods to replace something
-          -- in place.
-          -- We can't just mutate the existing node because we have to change it's id which would break Nui's
-          -- internal state.
+          -- A new ID requires replacing the level in its existing order.
           local item = sourceItems[1]
           parentId = parent:get_parent_id()
           local siblings = state.tree:get_nodes(parentId)
-          for i, node in pairs(siblings) do
+          for i, node in ipairs(siblings) do
             if node.id == parent.id then
               item.name = parent.name .. utils.path_separator .. item.name
               item.level = level - 1
               item.loaded = utils.truthy(item.children)
               siblings[i] = NuiTree.Node(item, item.children)
-              break
+            else
+              siblings[i] = rebuild_branch(state.tree, node)
             end
           end
           sourceItems = nil -- this is a signal to skip the rest of the processing
@@ -1740,8 +1760,7 @@ M.show_nodes = function(sourceItems, state, parentId, callback)
         end
       end
     else
-      -- if we are rendering a whole tree, just group the children because we don'the
-      -- want to change the root nodes
+      -- Keep the roots intact during a full render.
       for _, item in ipairs(sourceItems) do
         if item.children ~= nil then
           for i, child in ipairs(item.children) do
@@ -1769,7 +1788,6 @@ M.show_nodes = function(sourceItems, state, parentId, callback)
   if type(callback) == "function" then
     vim.schedule(callback)
   end
-  --end, 100)
 end
 
 return M

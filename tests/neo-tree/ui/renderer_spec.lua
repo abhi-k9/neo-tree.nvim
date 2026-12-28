@@ -57,3 +57,26 @@ describe("renderer show_nodes", function()
     assert.is_true(fired)
   end)
 end)
+
+describe("grouping lazy directories", function()
+  after_each(require("tests.utils").clear_environment)
+
+  it("keeps loaded sibling subtrees indexed when replacing a directory twice", function()
+    require("neo-tree").setup({ filesystem = { group_empty_dirs = true } })
+    local state = require("neo-tree.sources.manager").get_state("filesystem")
+    local function dir(id, children)
+      return { id = id, path = id, name = id, type = "directory", children = children }
+    end
+
+    local file = { id = "test/file", name = "file", path = "test/file", type = "file" }
+    renderer.show_nodes({ dir("root", { dir("code"), dir("test", { file }) }) }, state)
+    state.tree:get_node("root"):expand()
+    state.tree:get_node("test"):expand()
+    renderer.show_nodes({ dir("first") }, state, "code")
+    assert.is_not_nil(state.tree:get_node("test/file"))
+    renderer.show_nodes({ dir("second") }, state, "first")
+    assert.is_true(state.tree:get_node("test"):is_expanded())
+    assert.equals("test", state.tree:get_node("test/file"):get_parent_id())
+    assert.are.same({ "second", "test" }, state.tree:get_node("root"):get_child_ids())
+  end)
+end)
