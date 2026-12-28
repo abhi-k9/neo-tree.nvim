@@ -223,6 +223,18 @@ describe("Filesystem search", function()
     assert.are.same(names, search("test.*", names))
   end)
 
+  it("matches literal punctuation in full-path words with fd and find", function()
+    local names = { "c++/界.(a).txt", "cc/界xa.txt", "c++/界xa.txt" }
+    for _, cmd in ipairs({ fd, "find" }) do
+      if cmd ~= "find" or not utils.is_windows and vim.fn.executable(cmd) == 1 then
+        local opts = { command = cmd, full_path_words = true }
+        assert.are.same({ "界.(a).txt" }, search("c++ 界.(a)", names, opts))
+        assert.are.same({ "[slug].lua" }, search("app [sl", { "app/[slug].lua" }, opts))
+        assert.are.same({ "[slug].lua" }, search("app *ug].l?a", {}, opts))
+      end
+    end
+  end)
+
   it("preserves full-path word searches", function()
     assert.are.same(
       { "file.lua" },

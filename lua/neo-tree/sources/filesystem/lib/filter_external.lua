@@ -211,6 +211,10 @@ local function get_search_ignore(filters, directory_only)
   return ignore
 end
 
+local function escape_regex(term)
+  return (term:gsub("([\\.^$|?*+(){}%[%]])", "\\%1"))
+end
+
 ---filter_files_external
 -- Spawns a filter command based on `cmd`
 ---@param cmd string Command to execute. Use `get_find_command` most times.
@@ -326,8 +330,8 @@ M.filter_files_external = function(
     if full_path then
       append("--full-path")
       if glob ~= nil then
-        local words = utils.split(glob, " ")
-        regex = ".*" .. table.concat(words, ".*") .. ".*"
+        -- Words are filename text, not fragments of an fd regex.
+        regex = escape_regex(glob):gsub("\\%*", ".*"):gsub("\\%?", "."):gsub(" +", ".*")
         glob = nil
       end
     end
@@ -367,9 +371,9 @@ M.filter_files_external = function(
     elseif glob ~= nil and not full_path then
       append("-iname", glob)
     elseif glob ~= nil and full_path then
-      local words = utils.split(glob, " ")
-      regex = ".*" .. table.concat(words, ".*") .. ".*"
-      append("-regextype", "sed", "-regex", regex)
+      -- -ipath also works on BSD find. Keep * and ? as wildcards.
+      local pattern = glob:gsub("([\\%[%]])", "\\%1"):gsub(" +", "*")
+      append("-ipath", pattern)
     elseif regex ~= nil then
       append("-regextype", "sed", "-regex", regex)
     end
@@ -571,7 +575,7 @@ M.find_files = function(opts)
     and not opts.term:find("[*?%[%]{}\\]")
   then
     -- fd's glob mode only folds ASCII case; regex mode supports Unicode.
-    regex = opts.term:gsub("([\\.^$|?*+(){}%[%]])", "\\%1")
+    regex = escape_regex(opts.term)
   else
     glob = opts.term
     if glob:sub(1) ~= "*" then

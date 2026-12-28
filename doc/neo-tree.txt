@@ -435,8 +435,11 @@ option:
     })
 <
 `false` means it only searches the tail of a path and is the default.
-`true` will change the filter into a full path search with space as an implicit
-`".*"`, so `fi init` will match: `./sources/filesystem/init.lua`
+With `true`, use spaces to search the full path in order. For example,
+`fi init` matches `./sources/filesystem/init.lua`. With fd or find, the
+full-path filter treats punctuation like `c++` and `[slug]` literally.
+Use * for any sequence and ? for one character. The fuzzy sorter (#)
+checks each word independently and allows any word order.
 
 
 / = fuzzy_finder:           Filter the tree recursively, searching for
