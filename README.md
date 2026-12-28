@@ -225,12 +225,15 @@ add({
 ### Manual installation via `:h packages`
 
 See [doc/install.sh](doc/install.sh) and [doc/install.ps1](doc/install.ps1) for
-POSIX/Windows respectively.
+POSIX/Windows respectively. These scripts install upstream v3.x. Use the
+[maintained fork spec](FORK.md) above for the host configuration.
 
 ## Post-install: Try it out!
 
 Try `:Neotree` to open Neo-tree as a sidebar, and press `?` while in Neo-tree to
-open the keyboard help.
+open the keyboard help. Use `/` to filter and `#` to rank fuzzy matches.
+Try `c++` or `[slug` with `#`. Press Shift-Enter to keep the filter and
+Ctrl-x to clear it. See `:help neo-tree-filter` for full-path searches.
 
 > [!TIP]
 > You can `:checkhealth neo-tree` to ensure you have all the required

@@ -5,6 +5,11 @@ guidelines below.
 
 # Development setup
 
+For this fork, read [FORK.md](FORK.md) before changing plugin sources or
+running release tooling. Keep the checkout directory named `neo-tree.nvim`
+so `tests/mininit.lua` finds it. Use a private writable HOME and XDG
+directories for Git, trash and editor fixtures.
+
 [mise](https://github.com/jdx/mise) is our dev tool suite of choice, largely
 because it works great on Windows, and makes managing Neovim versions for issue
 reproduction easy. You can view [mise.toml](./mise.toml) for what Neo-tree uses
@@ -29,8 +34,9 @@ git clone --depth 1 https://github.com/nvim-lua/plenary.nvim .dependencies/plena
 # git clone --depth 1 https://github.com/s1n7ax/nvim-window-picker .dependencies/nvim-window-picker
 # git clone --depth 1 https://github.com/3rd/image.nvim .dependencies/image.nvim
 # git clone --depth 1 https://github.com/folke/snacks.nvim .dependencies/snacks.nvim
-# git clone --depth 1 https://github.com/MunifTanjim/nui.nvim .dependencies/nui.nvim
-# git clone --depth 1 https://github.com/nvim-treesitter/nvim-treesitter .dependencies/nvim-treesitter
+git clone --depth 1 https://github.com/MunifTanjim/nui.nvim .dependencies/nui.nvim
+# For the 0.12+ document symbol tests, also install LuaLS and tree-sitter.
+git clone --depth 1 https://github.com/nvim-treesitter/nvim-treesitter .dependencies/nvim-treesitter
 ```
 
 We have a [.lazy.lua](.lazy.lua), so lazy.nvim users can automatically use all
@@ -64,7 +70,7 @@ local function packadddev()
     vim.pack.add(specs_from_remotes, opts)
 end
 local gh = function(repo)
-    return "https://github.com/" .. path
+    return "https://github.com/" .. repo
 end
 packadddev({
     gh("nvim-neo-tree/neo-tree.nvim"),
@@ -73,7 +79,7 @@ packadddev({
     -- gh("s1n7ax/nvim-window-picker"),
     -- gh("3rd/image.nvim"),
     -- gh("folke/snacks.nvim"),
-    -- gh("MunifTanjim/nui.nvim"),
+    gh("MunifTanjim/nui.nvim"),
     -- gh("nvim-treesitter/nvim-treesitter"),
 })
 ```
@@ -101,6 +107,18 @@ mise test
 
 # Tests in Docker (if you need sandboxing, but usually this isn't needed)
 # mise test-docker
+```
+
+Without mise, put `fd` or `fdfind` on PATH and run the same harness from
+the repository root. Check the final failure and error counts for each spec.
+If LuaLS prompts about preloading files, put the temporary directory
+outside large projects or give that directory its own empty `.luarc.json`
+containing `{}`.
+
+```sh
+nvim --headless --noplugin -u tests/mininit.lua -c "lua require('plenary.test_harness').test_directory('tests/neo-tree/', {minimal_init='tests/mininit.lua',sequential=vim.fn.has('win32')==1})"
+stylua --check lua/ tests/
+nvim --headless -u NONE -i NONE -c 'helptags doc' -c 'qa!'
 ```
 
 Additionally, if you have a minimal config for your issue, the current practice

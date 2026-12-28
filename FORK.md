@@ -23,6 +23,17 @@ after verifying the merged commit.
   directories, preview bounds and window cleanup from [fork PR #1](https://github.com/abhi-k9/neo-tree.nvim/pull/1)
   and the Windows search root handling from [fork PR #2](https://github.com/abhi-k9/neo-tree.nvim/pull/2).
 
+- Keep [#2123](https://github.com/nvim-neo-tree/neo-tree.nvim/pull/2123)
+  by MaxWang007 and [#2125](https://github.com/nvim-neo-tree/neo-tree.nvim/pull/2125)
+  by Oikantik Basu. Wait for a reveal decision and preserve displayed editor
+  buffers during redirection. Recheck the window before a queued refresh
+  starts a scan. A closed tree must stay closed.
+- Keep literal punctuation in full-path words with fd and find. Preserve
+  the separate fuzzy sorter and the default basename glob mode.
+- File creation must preserve a concurrent writer. The native Linux trash
+  fallback reserves its metadata before moving the source. Exercise both
+  collision and failed-write cases in a disposable data directory.
+
 ## Before updating the host pin
 
 1. Fetch both main branches. Review upstream changes and merge them on a
@@ -36,3 +47,14 @@ after verifying the merged commit.
    with an attached UI, including overlapping queries, Backspace on a kept
    filter and closing the prompt during a tab switch. Verify native fallbacks
    and rebuild the offline kit after updating the lock.
+
+Use upstream Plenary for the older editor matrix. Repeat on 0.12 and 0.13
+with the host's exact Plenary and NUI pins in `.dependencies`. Keep just
+one Plenary checkout there at a time. Run the full test command in
+[CONTRIBUTING.md](CONTRIBUTING.md) after each change. The host also
+wraps `renderer.show_nodes` for Scoper. Verify nested files, mixed
+directories and restoration after disabling the filter.
+
+The install scripts and `release.sh` describe upstream. Avoid running
+the release helper on this fork. Review workflow pins separately and
+keep the LuaRocks key out of pull request tests.
